@@ -34,6 +34,7 @@ class TreasureHuntGUI:
 
         self.model = MyGridModel(15)
         self.start = self.model.start
+        self.agent_b_start = self._find_default_agent_b_start(self.start)
         self.path = None
         self.visited_cells = []
         self.animation_delay_ms = 10
@@ -164,12 +165,13 @@ class TreasureHuntGUI:
             return entry
 
         self.size_entry = labeled_entry(0, "Grid Size (N):", str(self.model.size), width=6)
-        self.start_entry = labeled_entry(1, "Start (row,col):", self._format_coord(self.model.start))
-        self.treasure_entry = labeled_entry(2, "Treasures (row,col; row,col; ...):",
+        self.start_entry = labeled_entry(1, "Agent A Start (row,col):", self._format_coord(self.model.start))
+        self.agent_b_entry = labeled_entry(2, "Agent B Start (row,col):", self._format_coord(self.agent_b_start))
+        self.treasure_entry = labeled_entry(3, "Treasures (row,col; row,col; ...):",
                                             self._format_coord_list(self._get_treasure_positions()))
-        self.traps_entry = labeled_entry(3, "Traps (row,col; row,col; ...):",
+        self.traps_entry = labeled_entry(4, "Traps (row,col; row,col; ...):",
                                          self._format_coord_list(self._get_trap_positions()))
-        self.walls_entry = labeled_entry(4, "Walls (row,col; row,col; ...):",
+        self.walls_entry = labeled_entry(5, "Walls (row,col; row,col; ...):",
                                          self._format_coord_list(sorted(self.model.wall_positions)))
 
         self.apply_button = tk.Button(
@@ -177,7 +179,7 @@ class TreasureHuntGUI:
             text="Apply Custom Grid",
             command=self.apply_custom_grid
         )
-        self.apply_button.grid(row=5, column=0, columnspan=2, pady=(5, 10))
+        self.apply_button.grid(row=6, column=0, columnspan=2, pady=(5, 10))
 
     def _parse_coord(self, text, label):
         try:
@@ -198,10 +200,16 @@ class TreasureHuntGUI:
             if size < 8:
                 raise ValueError("Grid size (N) must be at least 8")
 
-            start = self._parse_coord(self.start_entry.get(), "Start")
+            start = self._parse_coord(self.start_entry.get(), "Agent A start")
+            agent_b_start = self._parse_coord(self.agent_b_entry.get(), "Agent B start")
             treasures = self._parse_coord_list(self.treasure_entry.get(), "Treasure")
             traps = self._parse_coord_list(self.traps_entry.get(), "Trap")
             walls = self._parse_coord_list(self.walls_entry.get(), "Wall")
+
+            if not (0 <= agent_b_start[0] < size and 0 <= agent_b_start[1] < size):
+                raise ValueError("Agent B start must be inside the grid.")
+            if agent_b_start == start or agent_b_start in treasures or agent_b_start in traps or agent_b_start in walls:
+                raise ValueError("Agent B start must be a separate, empty cell (not Agent A, treasure, trap, or wall).")
 
             self.model.set_custom_grid(size, start, treasures, traps, walls)
         except ValueError as error:
@@ -209,9 +217,9 @@ class TreasureHuntGUI:
             return
 
         self.start = self.model.start
+        self.agent_b_start = agent_b_start
         self.path = None
         self.visited_cells = []
-        self.start = self.model.start
         self.path = None
         self.visited_cells = []
         self.game_state = None
@@ -226,8 +234,27 @@ class TreasureHuntGUI:
         if self.settings_window is not None and self.settings_window.winfo_exists():
             self.settings_window.destroy()
 
+    def _find_default_agent_b_start(self, agent_a_start):
+        """Choose a distant empty cell for Agent B on the current grid."""
+        occupied = set(self._get_treasure_positions()) | set(self._get_trap_positions())
+        occupied |= set(self.model.wall_positions)
+        occupied.add(agent_a_start)
+        best_position = None
+        best_distance = -1
+        for row in range(self.model.size):
+            for col in range(self.model.size):
+                position = (row, col)
+                if position not in occupied:
+                    distance = abs(row - agent_a_start[0]) + abs(col - agent_a_start[1])
+                    if distance > best_distance:
+                        best_distance = distance
+                        best_position = position
+        return best_position
+
     def regenerate_grid(self):
         self.model.generate_grid()
+        self.start = self.model.start
+        self.agent_b_start = self._find_default_agent_b_start(self.start)
         # Clear the previous search path, visited-cell highlights, and any
         # adversarial game in progress -- agents shouldn't linger on a new grid
         self.path = None
@@ -280,6 +307,10 @@ class TreasureHuntGUI:
                         font=("Arial", max(9, self.cell_size//2), "bold"))
                 if pos == self.start and self.game_state is None:
                     self.canvas.create_image((x1+x2)/2, (y1+y2)/2, image=self.agent_image)
+                if pos == self.agent_b_start and self.game_state is None:
+                    self.canvas.create_oval(x1+3, y1+3, x2-3, y2-3, fill="purple", outline="white")
+                    self.canvas.create_text((x1+x2)/2, (y1+y2)/2, text="B", fill="white",
+                        font=("Arial", max(9, self.cell_size//2), "bold"))
                 if self.game_state is not None:
                     if pos == self.game_state.agent_a_pos:
                         self.canvas.create_oval(x1+3, y1+3, x2-3, y2-3, fill="blue", outline="white")
@@ -569,14 +600,8 @@ class TreasureHuntGUI:
         if depth >= 7 and not messagebox.askyesno("High Search Depth",
             "Depth 7 or 8 may take substantial time despite optimizations. Continue?"):
             return
-        # Choose a free starting cell for B as far from A as possible; this
-        # avoids accidentally placing B on a wall, trap, or treasure.
-        occupied = set(self._get_treasure_positions()) | set(self._get_trap_positions()) | set(self.model.wall_positions) | {self.start}
-        candidates = [(r, c) for r in range(self.model.size) for c in range(self.model.size)
-                      if (r, c) not in occupied]
-        agent_b_start = max(candidates, key=lambda p: abs(p[0]-self.start[0])+abs(p[1]-self.start[1]))
         self.game_state = GameState.new_game(self.model.grid, self._get_treasure_positions(),
-            self._get_trap_positions(), agent_a_pos=self.start, agent_b_pos=agent_b_start)
+            self._get_trap_positions(), agent_a_pos=self.start, agent_b_pos=self.agent_b_start)
         self.game_trail = {self.game_state.agent_a_pos, self.game_state.agent_b_pos}
         self.path = None; self.visited_cells = []
         self._set_controls_state(tk.DISABLED)
