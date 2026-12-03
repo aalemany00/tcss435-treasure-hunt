@@ -32,7 +32,7 @@ class TreasureHuntGUI:
 
         self.settings_window = None
 
-        self.model = MyGridModel(15)
+        self.model = MyGridModel(20)
         self.start = self.model.start
         self.agent_b_start = self._find_default_agent_b_start(self.start)
         self.path = None

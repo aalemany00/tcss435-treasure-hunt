@@ -52,7 +52,12 @@ class MyGridModel:
 
         # Choose object counts. Larger Assignment 3 grids use the required
         # treasure/trap ranges; smaller legacy grids use reduced counts.
-        if n >= 15:
+        if n >= 20:
+            # Assignment 4 uses 2-4 treasures on a 20x20 (or larger) grid.
+            treasure_count = random.randint(2, 4)
+            trap_count = random.randint(2, 3)
+        elif n >= 15:
+            # Preserve the earlier adversarial assignment's 3-5 range.
             treasure_count = random.randint(3, 5)
             trap_count = random.randint(2, 3)
         else:
@@ -78,9 +83,13 @@ class MyGridModel:
 
         walls = []
         count = 0
+        protected_start_neighbors = {(0, 1), (1, 0)}
         while count < wall_count and len(available) > 0:
-            walls.append(available.pop())
-            count += 1
+            position = available.pop()
+            # Keep at least one immediate exit from the fixed start cell.
+            if position not in protected_start_neighbors:
+                walls.append(position)
+                count += 1
 
         self.treasure_positions = treasures
         self.trap_positions = traps

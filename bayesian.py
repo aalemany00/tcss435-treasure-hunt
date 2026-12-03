@@ -6,6 +6,12 @@ the grid, updated from noisy single-cell scans using Bayes' rule. Standalone
 and importable: it only depends on TreasureGridModel's cell-type constants,
 not on the GUI or any search/adversarial code.
 
+Sensor model (with false-positive rate FPR and false-negative rate FNR):
+    Actual treasure:     P(yes) = 1 - FNR,  P(no) = FNR
+    Actual no treasure:  P(yes) = FPR,      P(no) = 1 - FPR
+
+The default medium-noise setting is FPR=0.10 and FNR=0.20.
+
     belief = initialize_belief(grid)
     observation = simulate_observation(actual_grid, cell, fp_rate, fn_rate, rng)
     belief = update_belief(belief, cell, observation, fp_rate, fn_rate)
@@ -13,8 +19,10 @@ not on the GUI or any search/adversarial code.
     uncertainty = entropy(belief)
 """
 
+import time
 import numpy as np
-from TreasureGridModel import STATIC_WALL, TREASURE
+from TreasureGridModel import STATIC_WALL, TREASURE, TRAP
+from search import bfs
 
 
 def initialize_belief(grid, prior_treasure_count=3):
@@ -109,3 +117,202 @@ def entropy(belief):
     per_cell_entropy = -(probabilities * np.log2(probabilities) +
                           (1 - probabilities) * np.log2(1 - probabilities))
     return float(np.sum(per_cell_entropy))
+
+
+def validate_sensor_rates(false_positive_rate, false_negative_rate):
+    """Reject invalid probabilities before a run starts."""
+    if not 0.0 <= false_positive_rate <= 1.0:
+        raise ValueError("False-positive rate must be between 0 and 1.")
+    if not 0.0 <= false_negative_rate <= 1.0:
+        raise ValueError("False-negative rate must be between 0 and 1.")
+
+
+def run_bayesian_episode(grid, start, false_positive_rate=0.10,
+                         false_negative_rate=0.20, seed=None, scan_radius=2):
+    """
+    Run one belief-guided exploration episode.
+
+    The detector scans one cell at a time within Manhattan scan_radius.
+    A positive reading makes the agent travel to that cell; a negative
+    reading lowers its belief. When no unscanned cell is in sensor range,
+    the agent moves toward the unscanned cell with the best belief/distance
+    value. Physical arrival at a real treasure collects it.
+
+    Returns (history, metrics, final_belief). Each history item is a dict
+    describing one scan or movement, suitable for GUI animation.
+    """
+    validate_sensor_rates(false_positive_rate, false_negative_rate)
+    if scan_radius < 0:
+        raise ValueError("Scan radius cannot be negative.")
+
+    rng = np.random.default_rng(seed)
+    actual_grid = np.array(grid, copy=True)
+    belief = initialize_belief(actual_grid)
+    initial_entropy = entropy(belief)
+    original_treasures = set()
+    for row in range(actual_grid.shape[0]):
+        for col in range(actual_grid.shape[1]):
+            if actual_grid[row, col] == TREASURE:
+                original_treasures.add((row, col))
+
+    remaining_treasures = set(original_treasures)
+    walkable = []
+    for row in range(actual_grid.shape[0]):
+        for col in range(actual_grid.shape[1]):
+            if actual_grid[row, col] != STATIC_WALL:
+                walkable.append((row, col))
+
+    current = tuple(start)
+    scanned = set()
+    history = []
+    scans = 0
+    moves = 0
+    traps_triggered = 0
+    started = time.perf_counter()
+    max_steps = actual_grid.shape[0] * actual_grid.shape[1] * 4
+
+    def collect_if_present(position):
+        if position in remaining_treasures:
+            remaining_treasures.remove(position)
+            belief[position] = 0.0
+            history.append({
+                "type": "collect", "position": position,
+                "remaining": len(remaining_treasures)
+            })
+
+    collect_if_present(current)
+
+    while remaining_treasures and len(history) < max_steps:
+        # First scan the highest-belief unscanned cell within sensor range.
+        nearby = []
+        for position in walkable:
+            if position not in scanned:
+                distance = abs(position[0] - current[0]) + abs(position[1] - current[1])
+                if distance <= scan_radius:
+                    nearby.append((position, distance))
+
+        if nearby:
+            nearby.sort(key=lambda item: (-belief[item[0]], item[1], item[0]))
+            scan_cell = nearby[0][0]
+            observation = simulate_observation(
+                actual_grid, scan_cell, false_positive_rate,
+                false_negative_rate, rng
+            )
+            belief = update_belief(
+                belief, scan_cell, observation,
+                false_positive_rate, false_negative_rate
+            )
+            scanned.add(scan_cell)
+            scans += 1
+            history.append({
+                "type": "scan", "position": scan_cell,
+                "observation": observation,
+                "probability": float(belief[scan_cell]),
+                "entropy": entropy(belief)
+            })
+
+            if observation and scan_cell != current:
+                path, _, _ = bfs(actual_grid, current, scan_cell)
+                if path and len(path) > 1:
+                    for next_position in path[1:]:
+                        current = next_position
+                        moves += 1
+                        if actual_grid[current] == TRAP:
+                            traps_triggered += 1
+                        history.append({
+                            "type": "move", "position": current,
+                            "moves": moves
+                        })
+                        collect_if_present(current)
+                        if current in original_treasures and current not in remaining_treasures:
+                            break
+            continue
+
+        # No unscanned cell is close enough. Move toward the best unscanned
+        # belief, using Manhattan distance as a cheap expected-utility cost.
+        candidates = []
+        for position in walkable:
+            if position not in scanned:
+                distance = abs(position[0] - current[0]) + abs(position[1] - current[1])
+                utility = belief[position] / (1.0 + distance)
+                candidates.append((utility, belief[position], -distance, position))
+
+        if not candidates:
+            break
+
+        candidates.sort(reverse=True)
+        target = candidates[0][3]
+        path, _, _ = bfs(actual_grid, current, target)
+        if not path or len(path) < 2:
+            scanned.add(target)
+            continue
+
+        # Move one step, then re-evaluate which cells are in sensor range.
+        current = path[1]
+        moves += 1
+        if actual_grid[current] == TRAP:
+            traps_triggered += 1
+        history.append({"type": "move", "position": current, "moves": moves})
+        collect_if_present(current)
+
+    runtime = time.perf_counter() - started
+    treasures_found = len(original_treasures) - len(remaining_treasures)
+    localization_accuracy = (
+        treasures_found / len(original_treasures) if original_treasures else 1.0
+    )
+    # Course leaderboard formula:
+    # (treasures * 10) - (traps * 5) - (moves / 2) - (seconds / 2)
+    cumulative_score = (
+        treasures_found * 10 - traps_triggered * 5 - moves / 2 - runtime / 2
+    )
+
+    metrics = {
+        "treasures_total": len(original_treasures),
+        "treasures_found": treasures_found,
+        "localization_accuracy": localization_accuracy,
+        "scans": scans,
+        "moves": moves,
+        "traps_triggered": traps_triggered,
+        "runtime": runtime,
+        "initial_entropy": initial_entropy,
+        "entropy": entropy(belief),
+        "entropy_history": [
+            item["entropy"] for item in history if item["type"] == "scan"
+        ],
+        "cumulative_score": cumulative_score,
+        "found_all": len(remaining_treasures) == 0,
+        "false_positive_rate": false_positive_rate,
+        "false_negative_rate": false_negative_rate,
+        "seed": seed
+    }
+    return history, metrics, belief
+
+
+def run_bayesian_experiments(grid_configs, start=(0, 0), noise_levels=None):
+    """
+    Evaluate each supplied grid under low, medium, and high sensor noise.
+    grid_configs is a list of (grid, seed) pairs; use at least three pairs
+    for the assignment's three-configuration requirement.
+    """
+    if noise_levels is None:
+        noise_levels = {
+            "Low": (0.05, 0.10),
+            "Medium": (0.10, 0.20),
+            "High": (0.25, 0.35)
+        }
+
+    results = []
+    for config_index, config in enumerate(grid_configs):
+        grid, seed = config
+        for noise_name, rates in noise_levels.items():
+            history, metrics, _ = run_bayesian_episode(
+                grid, start,
+                false_positive_rate=rates[0],
+                false_negative_rate=rates[1],
+                seed=seed
+            )
+            result = dict(metrics)
+            result["configuration"] = config_index + 1
+            result["noise_level"] = noise_name
+            results.append(result)
+    return results
