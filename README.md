@@ -706,6 +706,12 @@ We also noticed a few runs where the agent made significantly more moves than us
 
 Overall, our results show that Bayesian inference can guide treasure exploration, but its performance depends on how reliable the sensor observations are.
 
+GenAI Statement — Assignment 4
+
+For Assignment 4, our team used ChatGPT as a supporting tool during development. It helped us brainstorm ideas, understand implementation approaches, troubleshoot errors, and improve parts of our documentation.
+We mainly used ChatGPT for guidance with the Bayesian GUI visualization, experiment setup, and organizing our results for the README. We reviewed and integrated suggested bug fixes into our existing project, tested the features ourselves, and made adjustments when needed.
+The project was developed and tested by our team, with ChatGPT serving as an additional resource rather than replacing our work. The GUI, experiments, and documentation included AI assistance, while the team was responsible for implementing, testing, and verifying the final results.
+
 
 ![img_1.png](img_1.png)
 
