@@ -1,6 +1,9 @@
 import tkinter as tk
 import threading
 import queue
+import random
+import matplotlib.pyplot as plt
+
 from tkinter import messagebox
 from pathlib import Path
 from PIL import Image, ImageTk
@@ -9,6 +12,14 @@ from search import bfs_steps, dfs_steps, ucs_steps, greedy_best_first_steps, a_s
 from adversarial import (GameState, minimax, alpha_beta, play_game,
                          evaluate_distance, evaluate_competition)
 from heuristics import manhattan_distance, euclidean_distance
+
+from bayesian import (
+    initialize_belief,
+    update_belief,
+    run_bayesian_episode,
+    entropy
+)
+
 from TreasureGridModel import MyGridModel, EMPTY, START, STATIC_WALL, TREASURE, TRAP
 
 
@@ -43,6 +54,8 @@ class TreasureHuntGUI:
 
         self.game_state = None
         self.game_trail = set()
+        # Bayesian animation state
+        self.bayesian_step_index = 0
 
         image_path = Path(__file__).parent / "images" / "chess_guy.png"
         self.agent_original_image = Image.open(image_path)
@@ -55,15 +68,55 @@ class TreasureHuntGUI:
 
         self.button_frame = tk.Frame(self.root)
 
+        self.noise_options = {
+            "Low": (0.05, 0.05),
+            "Medium": (0.10, 0.20),
+            "High": (0.20, 0.30)
+        }
+
+        self.noise_var = tk.StringVar(value="Medium")
+
         self.algorithm_options = [
             "BFS", "DFS", "UCS", "Greedy",
             "A* (Manhattan)", "A* (Euclidean)",
             "Minimax", "Alpha-Beta",
+            "Bayesian Exploration",
         ]
         self.algorithm_var = tk.StringVar(value=self.algorithm_options[0])
         self.algorithm_menu = tk.OptionMenu(self.button_frame, self.algorithm_var, *self.algorithm_options)
         self.algorithm_menu.config(width=16)
         self.algorithm_menu.pack(side=tk.LEFT, padx=5)
+
+        # Sensor noise selection for Bayesian Exploration
+        self.noise_label = tk.Label(
+            self.button_frame,
+            text="Sensor Noise:"
+        )
+        self.noise_label.pack(side=tk.LEFT, padx=(10, 2))
+
+        self.noise_menu = tk.OptionMenu(
+            self.button_frame,
+            self.noise_var,
+            *self.noise_options.keys()
+        )
+        self.noise_menu.config(width=8)
+        self.noise_menu.pack(side=tk.LEFT, padx=2)
+
+        # Random seed input for Bayesian experiments
+        self.seed_label = tk.Label(
+            self.button_frame,
+            text="Seed:"
+        )
+        self.seed_label.pack(side=tk.LEFT, padx=(10, 2))
+
+        self.seed_entry = tk.Entry(
+            self.button_frame,
+            width=6
+        )
+        self.seed_entry.insert(0, "42")
+        self.seed_entry.pack(side=tk.LEFT, padx=2)
+
+
 
         self.run_button = tk.Button(self.button_frame, text="Run", command=self.run_selected_algorithm)
         self.run_button.pack(side=tk.LEFT, padx=5)
@@ -252,6 +305,17 @@ class TreasureHuntGUI:
         return best_position
 
     def regenerate_grid(self):
+        # Generate a reproducible grid using the selected seed.
+        try:
+            seed = int(self.seed_entry.get().strip())
+        except ValueError:
+            messagebox.showerror(
+                "Invalid Seed",
+                "Please enter a whole number for the random seed."
+            )
+            return
+
+        random.seed(seed)
         self.model.generate_grid()
         self.start = self.model.start
         self.agent_b_start = self._find_default_agent_b_start(self.start)
@@ -343,6 +407,7 @@ class TreasureHuntGUI:
             "A* (Euclidean)": lambda: self.run_astar_search(euclidean_distance, "Euclidean"),
             "Minimax": lambda: self.run_adversarial(minimax, "Minimax"),
             "Alpha-Beta": lambda: self.run_adversarial(alpha_beta, "Alpha-Beta"),
+            "Bayesian Exploration": self.run_bayesian_search,
         }
         dispatch[choice]()
 
@@ -661,7 +726,330 @@ class TreasureHuntGUI:
             f"Outcome (Agent A): {summary['outcome']}\nYellow: movement trail | Pink: A's treasure | Orange: B's treasure")
         self._set_controls_state(tk.NORMAL)
 
+    def run_bayesian_search(self):
+        #Run Bayesian exploration and display the results
 
+        grid = self.model.grid_copy()
+        self.bayesian_initial_belief = initialize_belief(grid)
+
+        # Get the selected sensor noise settings.
+        noise_level = self.noise_var.get()
+        false_positive, false_negative = self.noise_options[noise_level]
+
+        # Read and validate the random seed.
+        try:
+            seed = int(self.seed_entry.get().strip())
+        except ValueError:
+            messagebox.showerror(
+                "Invalid Seed",
+                "Please enter a whole number for the random seed."
+            )
+            return
+
+        # Disable controls while Bayesian Exploration runs.
+        self._set_controls_state(tk.DISABLED)
+
+        history, metrics, final_belief = run_bayesian_episode(
+            grid,
+            self.start,
+
+            false_positive_rate=false_positive,
+            false_negative_rate=false_negative,
+            seed=seed
+
+        )
+
+        self.bayesian_history = history
+        self.bayesian_metrics = metrics
+        self.bayesian_belief = final_belief
+
+        # Prepare the Bayesian animation.
+        self.bayesian_step_index = 0
+        self.bayesian_graph_shown = False
+        self.bayesian_current_position = self.start
+        self.bayesian_scanned_cells = set()
+
+        # Start with the original belief probabilities.
+        self.bayesian_live_belief = self.bayesian_initial_belief.copy()
+
+        # Keep track of entropy as scans are replayed.
+        self.bayesian_entropy_history = [
+            entropy(self.bayesian_live_belief)
+        ]
+
+        self.stats_label.config(
+            text=(
+                "Bayesian Exploration Finished\n"
+                f"Treasures found: {metrics['treasures_found']}/"
+                f"{metrics['treasures_total']}\n"
+                f"Scans: {metrics['scans']}\n"
+                f"Moves: {metrics['moves']}\n"
+                f"Accuracy: {metrics['localization_accuracy']:.2%}\n"
+                f"Final Entropy: {metrics['entropy']:.4f}\n"
+                f"Leaderboard Score: {metrics['cumulative_score']:.2f}"
+            )
+        )
+        self.show_belief_heatmap(
+            self.bayesian_initial_belief,
+            "Initial Belief - Before Scanning"
+        )
+
+        self.show_belief_heatmap(
+            self.bayesian_belief,
+            "Final Belief - After Exploration"
+    )
+        # Open the live belief heatmap.
+        self.show_belief_heatmap(
+            self.bayesian_live_belief,
+            "Live Bayesian Belief"
+        )
+
+        # Draw the agent at its starting position
+        self.update_bayesian_heatmap()
+
+        # Begin replaying the scans and movements
+        self.root.after(100, self.animate_bayesian_step)
+    def show_belief_heatmap(self, belief, title):
+        #Display treasure probabilities as a heatmap
+
+        window = tk.Toplevel(self.root)
+        window.title(title)
+        # Save references for the live Bayesian heatmap
+        if title == "Live Bayesian Belief":
+            self.bayesian_heatmap_window = window
+
+        cell_size = 25
+        rows, cols = belief.shape
+
+        canvas = tk.Canvas(
+            window,
+            width=cols * cell_size,
+            height=rows * cell_size,
+            bg="white"
+        )
+        canvas.pack(padx=10, pady=10)
+
+        # Keep the canvas so the animation can redraw it!
+        if title == "Live Bayesian Belief":
+            self.bayesian_heatmap_canvas = canvas
+
+
+        max_probability = float(belief.max())
+
+        for row in range(rows):
+            for col in range(cols):
+                probability = float(belief[row, col])
+
+                if max_probability > 0:
+                    intensity = probability / max_probability
+                else:
+                    intensity = 0
+
+                # Higher probabilities appear darker blue.
+                red = int(255 * (1 - intensity))
+                green = int(255 * (1 - intensity))
+                blue = 255
+
+                color = f"#{red:02x}{green:02x}{blue:02x}"
+
+                x1 = col * cell_size
+                y1 = row * cell_size
+
+                canvas.create_rectangle(
+                    x1, y1,
+                    x1 + cell_size,
+                    y1 + cell_size,
+                    fill=color,
+                    outline="gray"
+                )
+
+        tk.Label(
+            window,
+            text=(
+                "White = lower probability | "
+                "Dark Blue = higher probability\n"
+                f"Highest probability: {max_probability:.2%}"
+            ),
+            font=("Arial", 10)
+        ).pack(pady=5)
+
+    def animate_bayesian_step(self):
+        """Replay Bayesian scans and movements one event at a time."""
+
+        metrics = self.bayesian_metrics
+
+        # Stop if the animation has already finished.
+        if self.bayesian_step_index >= len(self.bayesian_history):
+            return
+
+        event = self.bayesian_history[self.bayesian_step_index]
+        event_type = event["type"]
+        position = event["position"]
+
+        if event_type == "scan":
+            # Update probabilities using the recorded sensor reading.
+            self.bayesian_live_belief = update_belief(
+                self.bayesian_live_belief,
+                position,
+                event["observation"],
+                metrics["false_positive_rate"],
+                metrics["false_negative_rate"]
+            )
+
+            self.bayesian_scanned_cells.add(position)
+
+            # Record entropy after each scan.
+            current_entropy = entropy(self.bayesian_live_belief)
+            self.bayesian_entropy_history.append(current_entropy)
+
+        elif event_type == "move":
+            # Update the agent's position.
+            self.bayesian_current_position = position
+
+        elif event_type == "collect":
+            # Remove collected treasure from the belief.
+            self.bayesian_live_belief[position] = 0.0
+
+        # Advance to the next event.
+        self.bayesian_step_index += 1
+
+        # Refresh the live heatmap.
+        self.update_bayesian_heatmap()
+
+        # Continue animating if there are more events.
+        if self.bayesian_step_index < len(self.bayesian_history):
+
+            scans_completed = len(self.bayesian_entropy_history) - 1
+
+            moves_completed = sum(
+                1 for item in self.bayesian_history[
+                    :self.bayesian_step_index
+                ]
+                if item["type"] == "move"
+            )
+
+            current_entropy = entropy(self.bayesian_live_belief)
+
+            self.stats_label.config(
+                text=(
+                    "Bayesian Exploration Running\n"
+                    f"Scans completed: {scans_completed}\n"
+                    f"Moves completed: {moves_completed}\n"
+                    f"Current Entropy: {current_entropy:.4f}\n"
+                    f"Remaining events: "
+                    f"{len(self.bayesian_history) - self.bayesian_step_index}"
+                )
+            )
+
+            self.root.after(100, self.animate_bayesian_step)
+
+        else:
+            # All events have been processed.
+            self.stats_label.config(
+                text=(
+                    "Bayesian Exploration Finished\n"
+                    f"Treasures found: {metrics['treasures_found']}/"
+                    f"{metrics['treasures_total']}\n"
+                    f"Scans: {metrics['scans']}\n"
+                    f"Moves: {metrics['moves']}\n"
+                    f"Accuracy: {metrics['localization_accuracy']:.2%}\n"
+                    f"Final Entropy: {metrics['entropy']:.4f}\n"
+                    f"Leaderboard Score: {metrics['cumulative_score']:.2f}"
+                )
+            )
+
+            # Enable the controls again after the animation.
+            self._set_controls_state(tk.NORMAL)
+
+            # Open only one graph for this completed animation.
+            if not getattr(self, "bayesian_graph_shown", False):
+                self.bayesian_graph_shown = True
+                self.show_entropy_graph()
+
+
+    def update_bayesian_heatmap(self):
+        """Redraw the live heatmap using da current beliefs"""
+
+        if not hasattr(self, "bayesian_heatmap_canvas"):
+            return
+
+        canvas = self.bayesian_heatmap_canvas
+
+        # Avoid updating a window that has been closed
+        if not canvas.winfo_exists():
+            return
+
+        canvas.delete("all")
+
+        belief = self.bayesian_live_belief
+        rows, cols = belief.shape
+        cell_size = 25
+
+        max_probability = float(belief.max())
+
+        for row in range(rows):
+            for col in range(cols):
+                probability = float(belief[row, col])
+
+                if max_probability > 0:
+                    intensity = probability / max_probability
+                else:
+                    intensity = 0
+
+                red = int(255 * (1 - intensity))
+                green = int(255 * (1 - intensity))
+                color = f"#{red:02x}{green:02x}ff"
+
+                x1 = col * cell_size
+                y1 = row * cell_size
+
+                canvas.create_rectangle(
+                    x1, y1,
+                    x1 + cell_size,
+                    y1 + cell_size,
+                    fill=color,
+                    outline="gray"
+                )
+
+        # Show the agent's current position.
+        agent_row, agent_col = self.bayesian_current_position
+
+        x1 = agent_col * cell_size
+        y1 = agent_row * cell_size
+
+        canvas.create_oval(
+            x1 + 5, y1 + 5,
+            x1 + cell_size - 5,
+            y1 + cell_size - 5,
+            fill="red",
+            outline="black"
+        )
+
+    def show_entropy_graph(self):
+        """Plot how entropy changes after each Bayesian scan"""
+        plt.close("all")
+
+        entropy_values = self.bayesian_entropy_history
+        scan_numbers = list(range(len(entropy_values)))
+
+        plt.figure(figsize=(9, 5))
+
+        plt.plot(
+            scan_numbers,
+            entropy_values,
+            marker=".",
+            markersize=3,
+            linewidth=1.5,
+            label="Belief Entropy"
+        )
+
+        plt.xlabel("Number of Scans")
+        plt.ylabel("Entropy (bits)")
+        plt.title("Bayesian Exploration - Entropy Over Time")
+        plt.grid(True, alpha=0.3)
+        plt.legend()
+        plt.tight_layout()
+        plt.show(block=False)
 if __name__ == "__main__":
     root = tk.Tk()
     app = TreasureHuntGUI(root)

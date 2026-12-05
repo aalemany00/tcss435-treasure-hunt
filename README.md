@@ -568,7 +568,149 @@ Overall, this assignment helped us understand the tradeoff between searching dee
 
 We used ChatGPT to help organize our experimental results, calculate performance differences, and revise the README explanations. The actual experiment results came from running our program and recording the displayed metrics.
 
+Assignment 4 - Bayesian Inference
+
+OVERVIEW
+
+For Assignment 4, we added Bayesian inference to our Treasure Hunt project. Instead of knowing exactly where the treasures are, the agent uses a noisy sensor to estimate the probability of treasure being in different cells.
+
+The agent scans cells, updates its beliefs using Bayes' rule, and decides where to move based on those probabilities.
+
+We also added belief heatmaps, live scan visualization, sensor noise settings, and an entropy graph to show how the agent's uncertainty changes during exploration.
+
+Grid Setup:
+
+The environment uses a 20x20 grid with:
+
+- 2-4 randomly placed treasures
+- 2-3 traps
+- Randomly generated static walls
+- An agent starting at position (0, 0)
+
+The grid can be regenerated using different random seeds so the same configurations can be tested again.
 
 
+## Sensor Model
+
+For this assignment, the agent uses a noisy sensor to check whether a cell contains treasure. The sensor is not always correct, so it can give false positives or false negatives.
+
+We tested three sensor noise levels:
+
+| Noise Level | False Positive Rate | False Negative Rate |
+|---|---|---|
+| Low | 0.05 | 0.05 |
+| Medium | 0.10 | 0.20 |
+| High | 0.20 | 0.30 |
+
+A false positive happens when the sensor reports treasure in a cell that does not contain one. A false negative happens when the sensor misses a treasure that is actually there.
+
+For medium noise, the sensor works as follows:
+
+| Actual Cell | Sensor Says Treasure | Sensor Says No Treasure |
+|---|---|---|
+| Treasure present | 0.80 | 0.20 |
+| No treasure | 0.10 | 0.90 |
+
+## Bayesian Updating
+
+After scanning a cell, the agent updates its probability estimate using Bayes' rule:
+
+P(T | O) = [P(O | T) * P(T)] / P(O)
+
+Where:
+
+- P(T) is the prior probability that a cell contains treasure.
+- P(O | T) is the probability of the sensor observation if treasure is present.
+- P(O) is the total probability of that observation.
+- P(T | O) is the updated probability, or posterior.
+
+The agent starts with the same prior probability for every non-wall cell. When a scan happens, it uses the sensor reading to update the probability for that cell.
+
+The updated probability becomes the prior for future scans of the same cell.
+
+## Belief Representation
+
+The agent stores its beliefs in a 20x20 NumPy array. Each value represents the estimated probability that a specific cell contains treasure.
+
+At the beginning, all non-wall cells are assigned the same prior probability based on an expected treasure count of 3. Walls have a probability of 0 because treasures cannot be placed there.
+
+After each scan, the Bayesian module updates the probability of the scanned cell using the sensor observation. Positive readings generally increase the probability, while negative readings generally decrease it.
+
+The belief values are stored independently for each cell. Since the grid can contain multiple treasures, the entire array does not have to sum to 1.
+
+We also calculate entropy to measure the agent's uncertainty. Lower entropy generally means the agent has more confidence about which cells contain treasure.
+
+## Decision Policy
+
+The agent uses its belief probabilities to decide where to explore.
+
+It follows these steps:
+
+1. Look for unscanned cells within the sensor's scanning range.
+2. Scan a nearby cell with the highest estimated treasure probability.
+3. Update the belief using the sensor observation.
+4. If the sensor reports treasure, use BFS to travel toward that cell.
+5. If no unscanned cells are nearby, choose a destination using the cell's probability divided by (1 + Manhattan distance).
+6. Move toward the destination and continue scanning.
+
+When the agent physically reaches a treasure, it collects it and sets that cell's belief to 0.
+
+The agent continues until it collects all treasures or reaches its exploration limit.
+
+## Running Assignment 4
+
+Install dependencies:
+python -m pip install numpy Pillow matplotlib
+
+Run the GUI:
+python TreasureHuntGUI.py
+
+Select Bayesian Exploration, choose a sensor noise level,
+and enter a random seed. Click Regenerate Grid to generate
+a grid, then Run to start the exploration.
+
+## Reproducing Experiments
+
+Run:
+python bayesian_experiments.py
+
+We tested three grid seeds (42, 100, 200) with Low,
+Medium, and High sensor noise. Each combination was
+tested using 10 sensor seeds, for 90 runs total.
+
+Results are saved to bayesian_results.csv.
+
+## Experiment Results
+
+We tested Bayesian Exploration on three 20x20 grid configurations using grid seeds 42, 100, and 200.
+
+For each grid, we tested Low, Medium, and High sensor noise with 10 different sensor seeds. This gave us 90 total runs.
+
+The table below shows the averages for each noise level across all three grids.
+
+| Noise Level | Accuracy | Avg Scans | Avg Moves | Final Entropy | Avg Score |
+|---|---|---|---|---|---|
+| Low | 98.9% | 327.0 | 151.6 | 12.24 | -46.53 |
+| Medium | 88.3% | 333.8 | 215.8 | 18.57 | -82.46 |
+| High | 82.5% | 338.0 | 256.2 | 22.13 | -210.30 |
+
+## Results Discussion:
+
+From our experiments, we noticed that the agent generally performed better when sensor noise was lower.
+
+With Low noise, the agent found almost all the treasures. As we increased the noise to Medium and High, accuracy decreased and the agent needed more scans and moves.
+
+The entropy results also showed that higher sensor noise left the agent with more uncertainty about treasure locations.
+
+We also noticed a few runs where the agent made significantly more moves than usual. This happened when the agent spent more time exploring and sometimes repeatedly crossed traps, which lowered its leaderboard score.
+
+Overall, our results show that Bayesian inference can guide treasure exploration, but its performance depends on how reliable the sensor observations are.
 
 
+![img_1.png](img_1.png)
+
+![img_2.png](img_2.png)
+
+![img_3.png](img_3.png)
+
+![img_4.png](img_4.png)
