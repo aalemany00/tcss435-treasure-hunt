@@ -213,10 +213,15 @@ def run_bayesian_episode(grid, start, false_positive_rate=0.10,
     started = time.perf_counter()
     max_steps = actual_grid.shape[0] * actual_grid.shape[1] * 4
 
+    scans_to_first_treasure = None
+
     def collect_if_present(position):
+        nonlocal scans_to_first_treasure
         if position in remaining_treasures:
             remaining_treasures.remove(position)
             belief[position] = 0.0
+            if scans_to_first_treasure is None:
+                scans_to_first_treasure = scans
             history.append({
                 "type": "collect", "position": position,
                 "remaining": len(remaining_treasures)
@@ -246,11 +251,14 @@ def run_bayesian_episode(grid, start, false_positive_rate=0.10,
             )
             scanned.add(scan_cell)
             scans += 1
+            top_cell = get_top_k_cells(belief, 1, grid=actual_grid)[0]
             history.append({
                 "type": "scan", "position": scan_cell,
                 "observation": observation,
                 "probability": float(belief[scan_cell]),
-                "entropy": entropy(belief)
+                "entropy": entropy(belief),
+                "highest_belief_cell": top_cell,
+                "highest_belief_value": float(belief[top_cell])
             })
 
             if observation and scan_cell != current:
@@ -329,6 +337,11 @@ def run_bayesian_episode(grid, start, false_positive_rate=0.10,
         "entropy_history": [
             item["entropy"] for item in history if item["type"] == "scan"
         ],
+        "highest_belief_cell_per_scan": [
+            (item["highest_belief_cell"], item["highest_belief_value"])
+            for item in history if item["type"] == "scan"
+        ],
+        "scans_to_first_treasure": scans_to_first_treasure,
         "cumulative_score": cumulative_score,
         "found_all": len(remaining_treasures) == 0,
         "false_positive_rate": false_positive_rate,
