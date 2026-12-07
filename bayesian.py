@@ -99,6 +99,11 @@ def get_top_k_cells(belief, k=1, grid=None):
         mask = grid != STATIC_WALL
 
     masked_belief = np.where(mask, belief, -np.inf)
+    if k == 1:
+        # argmax is O(n) vs argsort's O(n log n); this is called once per
+        # scan in the hot exploration loop, so the difference matters.
+        index = int(np.argmax(masked_belief))
+        return [tuple(int(i) for i in np.unravel_index(index, belief.shape))]
     flat_indices = np.argsort(masked_belief.ravel())[::-1][:k]
     return [tuple(int(i) for i in np.unravel_index(index, belief.shape)) for index in flat_indices]
 
@@ -213,6 +218,14 @@ def run_bayesian_episode(grid, start, false_positive_rate=0.10,
     started = time.perf_counter()
     max_steps = actual_grid.shape[0] * actual_grid.shape[1] * 4
 
+    # Cache for the Manhattan-strategy fallback path: a sub-path of a
+    # shortest path is itself a shortest path, so if the chosen target
+    # hasn't changed since last step, the remainder of the previously
+    # computed path is exactly what a fresh BFS would return -- reusing it
+    # skips a redundant BFS call without changing any decision.
+    cached_fallback_target = None
+    cached_fallback_path = None
+
     scans_to_first_treasure = None
 
     def collect_if_present(position):
@@ -299,24 +312,45 @@ def run_bayesian_episode(grid, start, false_positive_rate=0.10,
                 break
         else:
             # Default: rank by belief / (1 + Manhattan distance), a cheap
-            # expected-utility cost that ignores walls.
-            candidates = []
+            # expected-utility cost that ignores walls. Single pass instead
+            # of building a full candidate list and sorting it (only the
+            # best candidate is ever used) -- the >= comparison replicates
+            # sorted(..., reverse=True)[0]'s tie-break exactly: Python's
+            # stable sort keeps tied elements in input order, and reversing
+            # the whole sorted list means the LAST tied candidate (in
+            # `walkable` order) wins, which is what overwriting on >= gives.
+            best_key = None
+            target = None
+            any_candidate = False
             for position in walkable:
-                if position not in scanned:
-                    distance = abs(position[0] - current[0]) + abs(position[1] - current[1])
-                    utility = belief[position] / (1.0 + distance)
-                    candidates.append((utility, belief[position], -distance, position))
+                if position in scanned:
+                    continue
+                any_candidate = True
+                distance = abs(position[0] - current[0]) + abs(position[1] - current[1])
+                utility = belief[position] / (1.0 + distance)
+                key = (utility, belief[position], -distance)
+                if best_key is None or key >= best_key:
+                    best_key = key
+                    target = position
 
-            if not candidates:
+            if not any_candidate:
                 break
 
-            candidates.sort(reverse=True)
-            target = candidates[0][3]
-            path, _, _ = bfs(actual_grid, current, target)
+            if (target == cached_fallback_target and cached_fallback_path
+                    and cached_fallback_path[0] == current):
+                path = cached_fallback_path
+            else:
+                path, _, _ = bfs(actual_grid, current, target)
 
         if not path or len(path) < 2:
             scanned.add(target)
+            cached_fallback_target = None
+            cached_fallback_path = None
             continue
+
+        if target_strategy != "astar":
+            cached_fallback_target = target
+            cached_fallback_path = path[1:]
 
         # Move one step, then re-evaluate which cells are in sensor range.
         current = path[1]
