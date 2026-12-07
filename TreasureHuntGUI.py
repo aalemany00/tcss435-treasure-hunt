@@ -851,6 +851,7 @@ class TreasureHuntGUI:
         self.bayesian_graph_shown = False
         self.bayesian_current_position = self.start
         self.bayesian_scanned_cells = set()
+        self.bayesian_moves_completed = 0
 
         # Start with the original belief probabilities.
         self.bayesian_live_belief = self.bayesian_initial_belief.copy()
@@ -882,74 +883,67 @@ class TreasureHuntGUI:
         self._resize_window_to_content()
 
     def animate_bayesian_step(self):
-        """Replay Bayesian scans and movements one event at a time."""
-
+        """Replay a batch of Bayesian scans/movements per tick (same
+        animation_steps_per_tick batching every other algorithm in this GUI
+        uses) instead of one event per 100ms tick -- the latter made a
+        ~300-500 event run take 30-60 seconds to watch, far too slow for a
+        live demo.
+        """
         metrics = self.bayesian_metrics
+        current_entropy = None
 
-        # Stop if the animation has already finished.
-        if self.bayesian_step_index >= len(self.bayesian_history):
-            return
+        for _ in range(self.animation_steps_per_tick):
+            if self.bayesian_step_index >= len(self.bayesian_history):
+                break
 
-        event = self.bayesian_history[self.bayesian_step_index]
-        event_type = event["type"]
-        position = event["position"]
+            event = self.bayesian_history[self.bayesian_step_index]
+            event_type = event["type"]
+            position = event["position"]
 
-        if event_type == "scan":
-            # Update probabilities using the recorded sensor reading.
-            self.bayesian_live_belief = update_belief(
-                self.bayesian_live_belief,
-                position,
-                event["observation"],
-                metrics["false_positive_rate"],
-                metrics["false_negative_rate"]
-            )
+            if event_type == "scan":
+                # Update probabilities using the recorded sensor reading.
+                self.bayesian_live_belief = update_belief(
+                    self.bayesian_live_belief,
+                    position,
+                    event["observation"],
+                    metrics["false_positive_rate"],
+                    metrics["false_negative_rate"]
+                )
+                self.bayesian_scanned_cells.add(position)
+                current_entropy = entropy(self.bayesian_live_belief)
+                self.bayesian_entropy_history.append(current_entropy)
 
-            self.bayesian_scanned_cells.add(position)
+            elif event_type == "move":
+                self.bayesian_current_position = position
+                self.bayesian_moves_completed += 1
 
-            # Record entropy after each scan.
-            current_entropy = entropy(self.bayesian_live_belief)
-            self.bayesian_entropy_history.append(current_entropy)
+            elif event_type == "collect":
+                self.bayesian_live_belief[position] = 0.0
 
-        elif event_type == "move":
-            # Update the agent's position.
-            self.bayesian_current_position = position
+            self.bayesian_step_index += 1
 
-        elif event_type == "collect":
-            # Remove collected treasure from the belief.
-            self.bayesian_live_belief[position] = 0.0
-
-        # Advance to the next event.
-        self.bayesian_step_index += 1
-
-        # Refresh the belief heatmap and agent marker on the main canvas.
+        # Refresh the belief heatmap and agent marker once per tick, not
+        # once per event.
         self.draw_grid()
 
         # Continue animating if there are more events.
         if self.bayesian_step_index < len(self.bayesian_history):
-
             scans_completed = len(self.bayesian_entropy_history) - 1
-
-            moves_completed = sum(
-                1 for item in self.bayesian_history[
-                    :self.bayesian_step_index
-                ]
-                if item["type"] == "move"
-            )
-
-            current_entropy = entropy(self.bayesian_live_belief)
+            if current_entropy is None:
+                current_entropy = entropy(self.bayesian_live_belief)
 
             self.stats_label.config(
                 text=(
                     "Bayesian Exploration Running\n"
                     f"Scans completed: {scans_completed}\n"
-                    f"Moves completed: {moves_completed}\n"
+                    f"Moves completed: {self.bayesian_moves_completed}\n"
                     f"Current Entropy: {current_entropy:.4f}\n"
                     f"Remaining events: "
                     f"{len(self.bayesian_history) - self.bayesian_step_index}"
                 )
             )
 
-            self.root.after(100, self.animate_bayesian_step)
+            self.root.after(self.animation_delay_ms, self.animate_bayesian_step)
 
         else:
             # All events have been processed.
