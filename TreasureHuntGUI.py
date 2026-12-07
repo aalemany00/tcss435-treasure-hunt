@@ -2,7 +2,8 @@ import tkinter as tk
 import threading
 import queue
 import random
-import matplotlib.pyplot as plt
+from matplotlib.figure import Figure
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
 from tkinter import messagebox
 from pathlib import Path
@@ -54,8 +55,14 @@ class TreasureHuntGUI:
 
         self.game_state = None
         self.game_trail = set()
-        # Bayesian animation state
+        # Bayesian animation state -- all rendered in the main window (the
+        # grid canvas doubles as the belief heatmap, and the entropy plot is
+        # embedded in entropy_frame) instead of opening separate pop-up windows.
         self.bayesian_step_index = 0
+        self.bayesian_mode_active = False
+        self.bayesian_current_position = None
+        self.bayesian_live_belief = None
+        self.entropy_canvas_widget = None
 
         image_path = Path(__file__).parent / "images" / "chess_guy.png"
         self.agent_original_image = Image.open(image_path)
@@ -116,7 +123,20 @@ class TreasureHuntGUI:
         self.seed_entry.insert(0, "42")
         self.seed_entry.pack(side=tk.LEFT, padx=2)
 
-
+        # Targeting strategy for Bayesian Exploration: bonus "combine
+        # inference with search" option, see bayesian.choose_target_with_astar.
+        self.targeting_options = {
+            "Manhattan": "manhattan",
+            "A* (bonus)": "astar",
+        }
+        self.targeting_var = tk.StringVar(value="Manhattan")
+        self.targeting_label = tk.Label(self.button_frame, text="Targeting:")
+        self.targeting_label.pack(side=tk.LEFT, padx=(10, 2))
+        self.targeting_menu = tk.OptionMenu(
+            self.button_frame, self.targeting_var, *self.targeting_options.keys()
+        )
+        self.targeting_menu.config(width=12)
+        self.targeting_menu.pack(side=tk.LEFT, padx=2)
 
         self.run_button = tk.Button(self.button_frame, text="Run", command=self.run_selected_algorithm)
         self.run_button.pack(side=tk.LEFT, padx=5)
@@ -166,15 +186,34 @@ class TreasureHuntGUI:
             height=self.cell_size * self.model.size,
             bg="white"
         )
-        self.canvas.pack()
+        self.canvas.pack(side=tk.LEFT)
 
-        # Safety net: never let the window grow taller than the screen
-        self.root.update_idletasks()
-        max_height = self.root.winfo_screenheight() - 80
-        if self.root.winfo_reqheight() > max_height:
-            self.root.geometry(f"{self.root.winfo_reqwidth()}x{max_height}")
+        # Entropy plot panel, shown beside the grid only during Bayesian
+        # Exploration runs (populated in show_entropy_graph). A fixed size
+        # plus pack_propagate(False) is required here: Tk's pack geometry
+        # manager does not reliably pick up an embedded matplotlib canvas's
+        # natural size, so without this the frame collapses to near-zero
+        # width even though the canvas is packed inside it.
+        self.entropy_frame = tk.Frame(self.grid_frame, width=420, height=400)
+        self.entropy_frame.pack(side=tk.LEFT, padx=(10, 0))
+        self.entropy_frame.pack_propagate(False)
 
+        self._resize_window_to_content()
         self.draw_grid()
+
+    def _resize_window_to_content(self):
+        """Resize the window to fit its current contents (so the entropy
+        panel isn't clipped once it appears), capped at the screen height.
+        Computed explicitly from known widget sizes rather than
+        winfo_reqwidth(), which doesn't reliably update immediately after
+        embedding a matplotlib canvas.
+        """
+        self.root.update_idletasks()
+        canvas_width = self.cell_size * self.model.size
+        entropy_width = 460 if self.entropy_canvas_widget is not None else 0
+        width = max(self.root.winfo_reqwidth(), canvas_width + entropy_width + 40)
+        height = min(self.root.winfo_reqheight(), self.root.winfo_screenheight() - 80)
+        self.root.geometry(f"{width}x{height}")
 
     def update_cell_size(self):
         max_width = min(900, self.root.winfo_screenwidth() - 100)
@@ -273,10 +312,10 @@ class TreasureHuntGUI:
         self.agent_b_start = agent_b_start
         self.path = None
         self.visited_cells = []
-        self.path = None
-        self.visited_cells = []
         self.game_state = None
         self.game_trail = set()
+        self.bayesian_mode_active = False
+        self.clear_entropy_panel()
 
         # Adjust cell size for the newly selected grid
         self.update_cell_size()
@@ -320,11 +359,14 @@ class TreasureHuntGUI:
         self.start = self.model.start
         self.agent_b_start = self._find_default_agent_b_start(self.start)
         # Clear the previous search path, visited-cell highlights, and any
-        # adversarial game in progress -- agents shouldn't linger on a new grid
+        # adversarial or Bayesian run in progress -- agents shouldn't linger
+        # on a new grid.
         self.path = None
         self.visited_cells = []
         self.game_state = None
         self.game_trail = set()
+        self.bayesian_mode_active = False
+        self.clear_entropy_panel()
 
         # Reset the statistics display
         self.stats_label.config(
@@ -339,6 +381,9 @@ class TreasureHuntGUI:
         persist after the treasure disappears from the game state.
         """
         self.canvas.delete("all")
+        belief = self.bayesian_live_belief if self.bayesian_mode_active else None
+        max_probability = float(belief.max()) if belief is not None and belief.size else 0.0
+
         for row in range(self.model.size):
             for col in range(self.model.size):
                 cell = self.model.grid[row, col]
@@ -365,13 +410,21 @@ class TreasureHuntGUI:
                     color = "yellow"
                 elif self.path and pos in self.path and pos != self.start and cell == EMPTY:
                     color = "yellow"
+                # Bayesian Exploration: tint every non-wall cell by belief
+                # (darker blue = higher probability of a treasure), on the
+                # same canvas used for every other algorithm.
+                if belief is not None and cell != STATIC_WALL:
+                    probability = float(belief[row, col])
+                    intensity = probability / max_probability if max_probability > 0 else 0.0
+                    shade = int(255 * (1 - intensity))
+                    color = f"#{shade:02x}{shade:02x}ff"
                 self.canvas.create_rectangle(x1, y1, x2, y2, fill=color, outline="black")
                 if symbol:
                     self.canvas.create_text((x1+x2)/2, (y1+y2)/2, text=symbol,
                         font=("Arial", max(9, self.cell_size//2), "bold"))
-                if pos == self.start and self.game_state is None:
+                if pos == self.start and self.game_state is None and not self.bayesian_mode_active:
                     self.canvas.create_image((x1+x2)/2, (y1+y2)/2, image=self.agent_image)
-                if pos == self.agent_b_start and self.game_state is None:
+                if pos == self.agent_b_start and self.game_state is None and not self.bayesian_mode_active:
                     self.canvas.create_oval(x1+3, y1+3, x2-3, y2-3, fill="purple", outline="white")
                     self.canvas.create_text((x1+x2)/2, (y1+y2)/2, text="B", fill="white",
                         font=("Arial", max(9, self.cell_size//2), "bold"))
@@ -385,6 +438,12 @@ class TreasureHuntGUI:
                         self.canvas.create_text((x1+x2)/2, (y1+y2)/2, text="B", fill="white",
                             font=("Arial", max(9, self.cell_size//2), "bold"))
 
+        if self.bayesian_mode_active and self.bayesian_current_position is not None:
+            row, col = self.bayesian_current_position
+            x1, y1 = col * self.cell_size, row * self.cell_size
+            x2, y2 = x1 + self.cell_size, y1 + self.cell_size
+            self.canvas.create_oval(x1+3, y1+3, x2-3, y2-3, fill="red", outline="black")
+
     def _set_controls_state(self, state):
         self.algorithm_menu.config(state=state)
         self.run_button.config(state=state)
@@ -395,9 +454,15 @@ class TreasureHuntGUI:
         self.menu_button.config(state=state)
         if hasattr(self, "minimax_button"): self.minimax_button.config(state=state)
         if hasattr(self, "alpha_beta_button"): self.alpha_beta_button.config(state=state)
+        if hasattr(self, "noise_menu"): self.noise_menu.config(state=state)
+        if hasattr(self, "seed_entry"): self.seed_entry.config(state=state)
+        if hasattr(self, "targeting_menu"): self.targeting_menu.config(state=state)
 
     def run_selected_algorithm(self):
         choice = self.algorithm_var.get()
+        if choice != "Bayesian Exploration":
+            self.bayesian_mode_active = False
+            self.clear_entropy_panel()
         dispatch = {
             "BFS": lambda: self.run_search(bfs_steps, "BFS"),
             "DFS": lambda: self.run_search(dfs_steps, "DFS"),
@@ -727,8 +792,11 @@ class TreasureHuntGUI:
         self._set_controls_state(tk.NORMAL)
 
     def run_bayesian_search(self):
-        #Run Bayesian exploration and display the results
-
+        """Run Bayesian exploration, then animate it in the main window --
+        the grid canvas doubles as the belief heatmap (see draw_grid) and the
+        entropy plot is embedded in entropy_frame, instead of opening any
+        separate pop-up windows.
+        """
         grid = self.model.grid_copy()
         self.bayesian_initial_belief = initialize_belief(grid)
 
@@ -749,14 +817,15 @@ class TreasureHuntGUI:
         # Disable controls while Bayesian Exploration runs.
         self._set_controls_state(tk.DISABLED)
 
+        target_strategy = self.targeting_options[self.targeting_var.get()]
+
         history, metrics, final_belief = run_bayesian_episode(
             grid,
             self.start,
-
             false_positive_rate=false_positive,
             false_negative_rate=false_negative,
-            seed=seed
-
+            seed=seed,
+            target_strategy=target_strategy
         )
 
         self.bayesian_history = history
@@ -764,6 +833,7 @@ class TreasureHuntGUI:
         self.bayesian_belief = final_belief
 
         # Prepare the Bayesian animation.
+        self.bayesian_mode_active = True
         self.bayesian_step_index = 0
         self.bayesian_graph_shown = False
         self.bayesian_current_position = self.start
@@ -779,99 +849,24 @@ class TreasureHuntGUI:
 
         self.stats_label.config(
             text=(
-                "Bayesian Exploration Finished\n"
-                f"Treasures found: {metrics['treasures_found']}/"
-                f"{metrics['treasures_total']}\n"
-                f"Scans: {metrics['scans']}\n"
-                f"Moves: {metrics['moves']}\n"
-                f"Accuracy: {metrics['localization_accuracy']:.2%}\n"
-                f"Final Entropy: {metrics['entropy']:.4f}\n"
-                f"Leaderboard Score: {metrics['cumulative_score']:.2f}"
+                "Bayesian Exploration Running\n"
+                f"Targeting: {self.targeting_var.get()}\n"
+                "Scans completed: 0\nMoves completed: 0"
             )
         )
-        self.show_belief_heatmap(
-            self.bayesian_initial_belief,
-            "Initial Belief - Before Scanning"
-        )
 
-        self.show_belief_heatmap(
-            self.bayesian_belief,
-            "Final Belief - After Exploration"
-    )
-        # Open the live belief heatmap.
-        self.show_belief_heatmap(
-            self.bayesian_live_belief,
-            "Live Bayesian Belief"
-        )
-
-        # Draw the agent at its starting position
-        self.update_bayesian_heatmap()
+        self.clear_entropy_panel()
+        self.draw_grid()
 
         # Begin replaying the scans and movements
         self.root.after(100, self.animate_bayesian_step)
-    def show_belief_heatmap(self, belief, title):
-        #Display treasure probabilities as a heatmap
 
-        window = tk.Toplevel(self.root)
-        window.title(title)
-        # Save references for the live Bayesian heatmap
-        if title == "Live Bayesian Belief":
-            self.bayesian_heatmap_window = window
-
-        cell_size = 25
-        rows, cols = belief.shape
-
-        canvas = tk.Canvas(
-            window,
-            width=cols * cell_size,
-            height=rows * cell_size,
-            bg="white"
-        )
-        canvas.pack(padx=10, pady=10)
-
-        # Keep the canvas so the animation can redraw it!
-        if title == "Live Bayesian Belief":
-            self.bayesian_heatmap_canvas = canvas
-
-
-        max_probability = float(belief.max())
-
-        for row in range(rows):
-            for col in range(cols):
-                probability = float(belief[row, col])
-
-                if max_probability > 0:
-                    intensity = probability / max_probability
-                else:
-                    intensity = 0
-
-                # Higher probabilities appear darker blue.
-                red = int(255 * (1 - intensity))
-                green = int(255 * (1 - intensity))
-                blue = 255
-
-                color = f"#{red:02x}{green:02x}{blue:02x}"
-
-                x1 = col * cell_size
-                y1 = row * cell_size
-
-                canvas.create_rectangle(
-                    x1, y1,
-                    x1 + cell_size,
-                    y1 + cell_size,
-                    fill=color,
-                    outline="gray"
-                )
-
-        tk.Label(
-            window,
-            text=(
-                "White = lower probability | "
-                "Dark Blue = higher probability\n"
-                f"Highest probability: {max_probability:.2%}"
-            ),
-            font=("Arial", 10)
-        ).pack(pady=5)
+    def clear_entropy_panel(self):
+        """Remove any embedded entropy plot from entropy_frame."""
+        for widget in self.entropy_frame.winfo_children():
+            widget.destroy()
+        self.entropy_canvas_widget = None
+        self._resize_window_to_content()
 
     def animate_bayesian_step(self):
         """Replay Bayesian scans and movements one event at a time."""
@@ -913,8 +908,8 @@ class TreasureHuntGUI:
         # Advance to the next event.
         self.bayesian_step_index += 1
 
-        # Refresh the live heatmap.
-        self.update_bayesian_heatmap()
+        # Refresh the belief heatmap and agent marker on the main canvas.
+        self.draw_grid()
 
         # Continue animating if there are more events.
         if self.bayesian_step_index < len(self.bayesian_history):
@@ -948,6 +943,7 @@ class TreasureHuntGUI:
             self.stats_label.config(
                 text=(
                     "Bayesian Exploration Finished\n"
+                    f"Targeting: {metrics.get('target_strategy', 'manhattan')}\n"
                     f"Treasures found: {metrics['treasures_found']}/"
                     f"{metrics['treasures_total']}\n"
                     f"Scans: {metrics['scans']}\n"
@@ -967,89 +963,32 @@ class TreasureHuntGUI:
                 self.show_entropy_graph()
 
 
-    def update_bayesian_heatmap(self):
-        """Redraw the live heatmap using da current beliefs"""
-
-        if not hasattr(self, "bayesian_heatmap_canvas"):
-            return
-
-        canvas = self.bayesian_heatmap_canvas
-
-        # Avoid updating a window that has been closed
-        if not canvas.winfo_exists():
-            return
-
-        canvas.delete("all")
-
-        belief = self.bayesian_live_belief
-        rows, cols = belief.shape
-        cell_size = 25
-
-        max_probability = float(belief.max())
-
-        for row in range(rows):
-            for col in range(cols):
-                probability = float(belief[row, col])
-
-                if max_probability > 0:
-                    intensity = probability / max_probability
-                else:
-                    intensity = 0
-
-                red = int(255 * (1 - intensity))
-                green = int(255 * (1 - intensity))
-                color = f"#{red:02x}{green:02x}ff"
-
-                x1 = col * cell_size
-                y1 = row * cell_size
-
-                canvas.create_rectangle(
-                    x1, y1,
-                    x1 + cell_size,
-                    y1 + cell_size,
-                    fill=color,
-                    outline="gray"
-                )
-
-        # Show the agent's current position.
-        agent_row, agent_col = self.bayesian_current_position
-
-        x1 = agent_col * cell_size
-        y1 = agent_row * cell_size
-
-        canvas.create_oval(
-            x1 + 5, y1 + 5,
-            x1 + cell_size - 5,
-            y1 + cell_size - 5,
-            fill="red",
-            outline="black"
-        )
-
     def show_entropy_graph(self):
-        """Plot how entropy changes after each Bayesian scan"""
-        plt.close("all")
+        """Embed a plot of entropy over scans in entropy_frame, beside the
+        grid in the main window, instead of opening a separate window."""
+        self.clear_entropy_panel()
 
         entropy_values = self.bayesian_entropy_history
         scan_numbers = list(range(len(entropy_values)))
 
-        plt.figure(figsize=(9, 5))
-
-        plt.plot(
-            scan_numbers,
-            entropy_values,
-            marker=".",
-            markersize=3,
-            linewidth=1.5,
-            label="Belief Entropy"
+        figure = Figure(figsize=(4, 3.5), dpi=100)
+        axes = figure.add_subplot(111)
+        axes.plot(
+            scan_numbers, entropy_values,
+            marker=".", markersize=3, linewidth=1.5, label="Belief Entropy"
         )
+        axes.set_xlabel("Number of Scans")
+        axes.set_ylabel("Entropy (bits)")
+        axes.set_title("Entropy Over Time")
+        axes.grid(True, alpha=0.3)
+        axes.legend()
+        figure.tight_layout()
 
-        plt.xlabel("Number of Scans")
-        plt.ylabel("Entropy (bits)")
-        plt.title("Bayesian Exploration - Entropy Over Time")
-        plt.grid(True, alpha=0.3)
-        plt.legend()
-        plt.tight_layout()
-        plt.show(block=False)
+        canvas = FigureCanvasTkAgg(figure, master=self.entropy_frame)
+        canvas.draw()
+        canvas.get_tk_widget().pack()
+        self.entropy_canvas_widget = canvas
+        self._resize_window_to_content()
 if __name__ == "__main__":
     root = tk.Tk()
     app = TreasureHuntGUI(root)

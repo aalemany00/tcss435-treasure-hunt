@@ -22,7 +22,7 @@ The default medium-noise setting is FPR=0.10 and FNR=0.20.
 import time
 import numpy as np
 from TreasureGridModel import STATIC_WALL, TREASURE, TRAP
-from search import bfs
+from search import bfs, a_star
 
 
 def initialize_belief(grid, prior_treasure_count=3):
@@ -127,20 +127,62 @@ def validate_sensor_rates(false_positive_rate, false_negative_rate):
         raise ValueError("False-negative rate must be between 0 and 1.")
 
 
+def choose_target_with_astar(grid, current, belief, scanned, walkable, candidate_pool=12):
+    """
+    Bonus targeting strategy: combine inference (belief) with search (A*).
+
+    Ranking unscanned cells by belief / (1 + Manhattan distance) -- the
+    default strategy -- can pick a cell that LOOKS close but is actually far
+    once walls force a detour, since Manhattan distance ignores obstacles.
+    This picks the `candidate_pool` highest-belief unscanned cells, runs a
+    real wall-aware A* search to each one, and ranks them by
+    belief / (1 + true path cost) instead. Returns (target, path), where
+    `path` is the already-computed A* path to `target` (or (None, None) if
+    no unscanned cell has any belief or is reachable).
+    """
+    unscanned_by_belief = sorted(
+        (position for position in walkable if position not in scanned),
+        key=lambda position: belief[position],
+        reverse=True
+    )[:candidate_pool]
+
+    if not unscanned_by_belief:
+        return None, None
+
+    best_target, best_path, best_utility = None, None, -1.0
+    for position in unscanned_by_belief:
+        path, _, _ = a_star(grid, current, position)
+        if not path:
+            continue
+        path_cost = len(path) - 1
+        utility = belief[position] / (1.0 + path_cost)
+        if utility > best_utility:
+            best_target, best_path, best_utility = position, path, utility
+
+    return best_target, best_path
+
+
 def run_bayesian_episode(grid, start, false_positive_rate=0.10,
-                         false_negative_rate=0.20, seed=None, scan_radius=2):
+                         false_negative_rate=0.20, seed=None, scan_radius=2,
+                         target_strategy="manhattan"):
     """
     Run one belief-guided exploration episode.
 
     The detector scans one cell at a time within Manhattan scan_radius.
     A positive reading makes the agent travel to that cell; a negative
     reading lowers its belief. When no unscanned cell is in sensor range,
-    the agent moves toward the unscanned cell with the best belief/distance
-    value. Physical arrival at a real treasure collects it.
+    the agent picks its next destination using `target_strategy`:
+      - "manhattan" (default): rank unscanned cells by belief / (1 + Manhattan
+        distance) -- cheap, but can misjudge distance around walls.
+      - "astar": bonus strategy that ranks the highest-belief candidates by
+        real wall-aware A* path cost instead (see choose_target_with_astar).
+    Physical arrival at a real treasure collects it.
 
     Returns (history, metrics, final_belief). Each history item is a dict
     describing one scan or movement, suitable for GUI animation.
     """
+    if target_strategy not in ("manhattan", "astar"):
+        raise ValueError("target_strategy must be 'manhattan' or 'astar'.")
     validate_sensor_rates(false_positive_rate, false_negative_rate)
     if scan_radius < 0:
         raise ValueError("Scan radius cannot be negative.")
@@ -228,21 +270,29 @@ def run_bayesian_episode(grid, start, false_positive_rate=0.10,
                             break
             continue
 
-        # No unscanned cell is close enough. Move toward the best unscanned
-        # belief, using Manhattan distance as a cheap expected-utility cost.
-        candidates = []
-        for position in walkable:
-            if position not in scanned:
-                distance = abs(position[0] - current[0]) + abs(position[1] - current[1])
-                utility = belief[position] / (1.0 + distance)
-                candidates.append((utility, belief[position], -distance, position))
+        # No unscanned cell is close enough. Pick the next destination using
+        # the selected targeting strategy.
+        if target_strategy == "astar":
+            target, path = choose_target_with_astar(actual_grid, current, belief, scanned, walkable)
+            if target is None:
+                break
+        else:
+            # Default: rank by belief / (1 + Manhattan distance), a cheap
+            # expected-utility cost that ignores walls.
+            candidates = []
+            for position in walkable:
+                if position not in scanned:
+                    distance = abs(position[0] - current[0]) + abs(position[1] - current[1])
+                    utility = belief[position] / (1.0 + distance)
+                    candidates.append((utility, belief[position], -distance, position))
 
-        if not candidates:
-            break
+            if not candidates:
+                break
 
-        candidates.sort(reverse=True)
-        target = candidates[0][3]
-        path, _, _ = bfs(actual_grid, current, target)
+            candidates.sort(reverse=True)
+            target = candidates[0][3]
+            path, _, _ = bfs(actual_grid, current, target)
+
         if not path or len(path) < 2:
             scanned.add(target)
             continue
@@ -283,7 +333,8 @@ def run_bayesian_episode(grid, start, false_positive_rate=0.10,
         "found_all": len(remaining_treasures) == 0,
         "false_positive_rate": false_positive_rate,
         "false_negative_rate": false_negative_rate,
-        "seed": seed
+        "seed": seed,
+        "target_strategy": target_strategy
     }
     return history, metrics, belief
 

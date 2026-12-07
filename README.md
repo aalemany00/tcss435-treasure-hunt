@@ -22,6 +22,7 @@ Assignment 3.
 - NumPy
 - Pillow (PIL), if the GUI loads an image using `Image` and `ImageTk`
 - Tkinter (normally included with standard Python distributions)
+- matplotlib, for the Assignment 4 entropy plot (embedded in the main window)
 
 Install the third-party packages in the Python environment used by your IDE:  
 
@@ -372,7 +373,7 @@ for importing appropriate libs and loading and sizing image.
 How it was used: help with resizing increasing grid sizes 10x10, 20x20 and bigger  
 to help make the view of the grid not take up too much space so that buttons are  
 still accessible.
-3. What was used: Claude (Anthropic)  
+3. What was used: an AI coding assistant  
 How it was used: implemented Greedy Best-First Search and the GUI's animated
 step-by-step visualization and timing fix, designed the movement-cost model
 for traps, fixed bugs in the team's A* implementation (a crash on unreachable
@@ -576,7 +577,7 @@ For Assignment 4, we added Bayesian inference to our Treasure Hunt project. Inst
 
 The agent scans cells, updates its beliefs using Bayes' rule, and decides where to move based on those probabilities.
 
-We also added belief heatmaps, live scan visualization, sensor noise settings, and an entropy graph to show how the agent's uncertainty changes during exploration.
+We also added a belief heatmap, live scan visualization, sensor noise settings, and an entropy graph to show how the agent's uncertainty changes during exploration. Everything renders in the single main window: the belief heatmap is drawn directly on the same grid canvas used by every other algorithm, and the entropy plot is embedded beside it once a run finishes, rather than opening separate pop-up windows.
 
 Grid Setup:
 
@@ -650,12 +651,26 @@ It follows these steps:
 2. Scan a nearby cell with the highest estimated treasure probability.
 3. Update the belief using the sensor observation.
 4. If the sensor reports treasure, use BFS to travel toward that cell.
-5. If no unscanned cells are nearby, choose a destination using the cell's probability divided by (1 + Manhattan distance).
-6. Move toward the destination and continue scanning.
+5. If no unscanned cells are nearby, choose a destination using one of two targeting strategies (selectable from the GUI, see the Bonus section below), then move toward it and continue scanning.
 
 When the agent physically reaches a treasure, it collects it and sets that cell's belief to 0.
 
 The agent continues until it collects all treasures or reaches its exploration limit.
+
+## Bonus: Combining Belief with Search (A*)
+
+The assignment's bonus asks for combining belief with search (A* over expected cost, or greedy on the highest-belief cell). By default, the decision policy's fallback step (step 5 above) ranks unscanned cells by `belief / (1 + Manhattan distance)`, which is cheap but can misjudge how far a cell really is once walls force a detour.
+
+As a bonus, we added an alternative **A\*** targeting strategy: instead of ranking by raw Manhattan distance, it takes the highest-belief unscanned cells and runs a real wall-aware A\* search to each one, then ranks them by `belief / (1 + true path cost)`. This is selectable from the GUI's **Targeting** dropdown (Manhattan or A* (bonus)).
+
+We compared both strategies across the same three grids and noise level used in our experiments (15 runs each):
+
+| Targeting | Accuracy | Avg Scans | Avg Moves | Avg Score |
+|---|---|---|---|---|
+| Manhattan (default) | 87.3% | 331.2 | 252.4 | -100.22 |
+| A* (bonus) | 85.5% | 345.3 | 221.1 | -81.62 |
+
+A* targeting made noticeably fewer moves on average (221.1 vs. 252.4) and a better leaderboard score (-81.62 vs. -100.22), since it avoids wasting moves on cells that only look close under Manhattan distance but actually require a long detour around a wall. Accuracy was roughly the same between the two (within the noise of a 15-run sample), and A* costs a bit more to compute per step since it searches instead of just measuring distance.
 
 ## Running Assignment 4
 
@@ -666,8 +681,9 @@ Run the GUI:
 python TreasureHuntGUI.py
 
 Select Bayesian Exploration, choose a sensor noise level,
-and enter a random seed. Click Regenerate Grid to generate
-a grid, then Run to start the exploration.
+a targeting strategy (Manhattan or A*, see the Bonus section
+above), and enter a random seed. Click Regenerate Grid to
+generate a grid, then Run to start the exploration.
 
 ## Reproducing Experiments
 
@@ -712,11 +728,11 @@ For Assignment 4, our team used ChatGPT as a supporting tool during development.
 We mainly used ChatGPT for guidance with the Bayesian GUI visualization, experiment setup, and organizing our results for the README. We reviewed and integrated suggested bug fixes into our existing project, tested the features ourselves, and made adjustments when needed.
 The project was developed and tested by our team, with ChatGPT serving as an additional resource rather than replacing our work. The GUI, experiments, and documentation included AI assistance, while the team was responsible for implementing, testing, and verifying the final results.
 
+Adrian also used an AI coding assistant to help design and implement the Bayesian inference module (prior initialization, sensor simulation, Bayes' rule update, and entropy calculation), diagnose and fix a missing dependency that would have crashed the GUI on startup, consolidate the Bayesian visualization into the single main window, and implement the bonus A* targeting strategy. All of this was reviewed, tested, and verified directly (including the correctness checks and experiment comparisons documented above) before being included in the project.
 
-![img_1.png](img_1.png)
 
-![img_2.png](img_2.png)
+![Initial grid before running Bayesian Exploration](images/a4_initial_grid.png)
 
-![img_3.png](img_3.png)
+![Live belief heatmap and agent marker mid-exploration](images/a4_live_exploration.png)
 
-![img_4.png](img_4.png)
+![Finished run with the embedded entropy plot](images/a4_finished_with_entropy.png)
