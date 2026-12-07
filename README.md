@@ -22,6 +22,7 @@ Assignment 3.
 - NumPy
 - Pillow (PIL), if the GUI loads an image using `Image` and `ImageTk`
 - Tkinter (normally included with standard Python distributions)
+- matplotlib, for the Assignment 4 entropy plot (embedded in the main window)
 
 Install the third-party packages in the Python environment used by your IDE:  
 
@@ -372,7 +373,7 @@ for importing appropriate libs and loading and sizing image.
 How it was used: help with resizing increasing grid sizes 10x10, 20x20 and bigger  
 to help make the view of the grid not take up too much space so that buttons are  
 still accessible.
-3. What was used: Claude (Anthropic)  
+3. What was used: an AI coding assistant  
 How it was used: implemented Greedy Best-First Search and the GUI's animated
 step-by-step visualization and timing fix, designed the movement-cost model
 for traps, fixed bugs in the team's A* implementation (a crash on unreachable
@@ -568,7 +569,170 @@ Overall, this assignment helped us understand the tradeoff between searching dee
 
 We used ChatGPT to help organize our experimental results, calculate performance differences, and revise the README explanations. The actual experiment results came from running our program and recording the displayed metrics.
 
+Assignment 4 - Bayesian Inference
+
+OVERVIEW
+
+For Assignment 4, we added Bayesian inference to our Treasure Hunt project. Instead of knowing exactly where the treasures are, the agent uses a noisy sensor to estimate the probability of treasure being in different cells.
+
+The agent scans cells, updates its beliefs using Bayes' rule, and decides where to move based on those probabilities.
+
+We also added a belief heatmap, live scan visualization, sensor noise settings, and an entropy graph to show how the agent's uncertainty changes during exploration. Everything renders in the single main window: the belief heatmap is drawn directly on the same grid canvas used by every other algorithm, and the entropy plot is embedded beside it once a run finishes, rather than opening separate pop-up windows.
+
+Grid Setup:
+
+The environment uses a 20x20 grid with:
+
+- 2-4 randomly placed treasures
+- 2-3 traps
+- Randomly generated static walls
+- An agent starting at position (0, 0)
+
+The grid can be regenerated using different random seeds so the same configurations can be tested again.
 
 
+## Sensor Model
+
+For this assignment, the agent uses a noisy sensor to check whether a cell contains treasure. The sensor is not always correct, so it can give false positives or false negatives.
+
+We tested three sensor noise levels:
+
+| Noise Level | False Positive Rate | False Negative Rate |
+|---|---|---|
+| Low | 0.05 | 0.05 |
+| Medium | 0.10 | 0.20 |
+| High | 0.20 | 0.30 |
+
+A false positive happens when the sensor reports treasure in a cell that does not contain one. A false negative happens when the sensor misses a treasure that is actually there.
+
+For medium noise, the sensor works as follows:
+
+| Actual Cell | Sensor Says Treasure | Sensor Says No Treasure |
+|---|---|---|
+| Treasure present | 0.80 | 0.20 |
+| No treasure | 0.10 | 0.90 |
+
+## Bayesian Updating
+
+After scanning a cell, the agent updates its probability estimate using Bayes' rule:
+
+P(T | O) = [P(O | T) * P(T)] / P(O)
+
+Where:
+
+- P(T) is the prior probability that a cell contains treasure.
+- P(O | T) is the probability of the sensor observation if treasure is present.
+- P(O) is the total probability of that observation.
+- P(T | O) is the updated probability, or posterior.
+
+The agent starts with the same prior probability for every non-wall cell. When a scan happens, it uses the sensor reading to update the probability for that cell.
+
+The updated probability becomes the prior for future scans of the same cell.
+
+## Belief Representation
+
+The agent stores its beliefs in a 20x20 NumPy array. Each value represents the estimated probability that a specific cell contains treasure.
+
+At the beginning, all non-wall cells are assigned the same prior probability based on an expected treasure count of 3. Walls have a probability of 0 because treasures cannot be placed there.
+
+After each scan, the Bayesian module updates the probability of the scanned cell using the sensor observation. Positive readings generally increase the probability, while negative readings generally decrease it.
+
+The belief values are stored independently for each cell. Since the grid can contain multiple treasures, the entire array does not have to sum to 1.
+
+We also calculate entropy to measure the agent's uncertainty. Lower entropy generally means the agent has more confidence about which cells contain treasure.
+
+## Decision Policy
+
+The agent uses its belief probabilities to decide where to explore.
+
+It follows these steps:
+
+1. Look for unscanned cells within the sensor's scanning range.
+2. Scan a nearby cell with the highest estimated treasure probability.
+3. Update the belief using the sensor observation.
+4. If the sensor reports treasure, use BFS to travel toward that cell.
+5. If no unscanned cells are nearby, choose a destination using one of two targeting strategies (selectable from the GUI, see the Bonus section below), then move toward it and continue scanning.
+
+When the agent physically reaches a treasure, it collects it and sets that cell's belief to 0.
+
+The agent continues until it collects all treasures or reaches its exploration limit.
+
+## Bonus: Combining Belief with Search (A*)
+
+The assignment's bonus asks for combining belief with search (A* over expected cost, or greedy on the highest-belief cell). By default, the decision policy's fallback step (step 5 above) ranks unscanned cells by `belief / (1 + Manhattan distance)`, which is cheap but can misjudge how far a cell really is once walls force a detour.
+
+As a bonus, we added an alternative **A\*** targeting strategy: instead of ranking by raw Manhattan distance, it takes the highest-belief unscanned cells and runs a real wall-aware A\* search to each one, then ranks them by `belief / (1 + true path cost)`. This is selectable from the GUI's **Targeting** dropdown (Manhattan or A* (bonus)).
+
+We compared both strategies across the same three grids and noise level used in our experiments (15 runs each):
+
+| Targeting | Accuracy | Avg Scans | Avg Moves | Avg Score |
+|---|---|---|---|---|
+| Manhattan (default) | 87.3% | 331.2 | 252.4 | -100.22 |
+| A* (bonus) | 85.5% | 345.3 | 221.1 | -81.62 |
+
+A* targeting made noticeably fewer moves on average (221.1 vs. 252.4) and a better leaderboard score (-81.62 vs. -100.22), since it avoids wasting moves on cells that only look close under Manhattan distance but actually require a long detour around a wall. Accuracy was roughly the same between the two (within the noise of a 15-run sample), and A* costs a bit more to compute per step since it searches instead of just measuring distance.
+
+## Running Assignment 4
+
+Install dependencies:
+python -m pip install numpy Pillow matplotlib
+
+Run the GUI:
+python TreasureHuntGUI.py
+
+Select Bayesian Exploration, choose a sensor noise level,
+a targeting strategy (Manhattan or A*, see the Bonus section
+above), and enter a random seed. Click Regenerate Grid to
+generate a grid, then Run to start the exploration.
+
+## Reproducing Experiments
+
+Run:
+python bayesian_experiments.py
+
+We tested three grid seeds (42, 100, 200) with Low,
+Medium, and High sensor noise. Each combination was
+tested using 10 sensor seeds, for 90 runs total.
+
+Results are saved to bayesian_results.csv.
+
+## Experiment Results
+
+We tested Bayesian Exploration on three 20x20 grid configurations using grid seeds 42, 100, and 200.
+
+For each grid, we tested Low, Medium, and High sensor noise with 10 different sensor seeds. This gave us 90 total runs.
+
+The table below shows the averages for each noise level across all three grids.
+
+| Noise Level | Accuracy | Avg Scans | Avg Moves | Final Entropy | Avg Score |
+|---|---|---|---|---|---|
+| Low | 98.9% | 327.0 | 151.6 | 12.24 | -46.53 |
+| Medium | 88.3% | 333.8 | 215.8 | 18.57 | -82.46 |
+| High | 82.5% | 338.0 | 256.2 | 22.13 | -210.30 |
+
+## Results Discussion:
+
+From our experiments, we noticed that the agent generally performed better when sensor noise was lower.
+
+With Low noise, the agent found almost all the treasures. As we increased the noise to Medium and High, accuracy decreased and the agent needed more scans and moves.
+
+The entropy results also showed that higher sensor noise left the agent with more uncertainty about treasure locations.
+
+We also noticed a few runs where the agent made significantly more moves than usual. This happened when the agent spent more time exploring and sometimes repeatedly crossed traps, which lowered its leaderboard score.
+
+Overall, our results show that Bayesian inference can guide treasure exploration, but its performance depends on how reliable the sensor observations are.
+
+GenAI Statement — Assignment 4
+
+For Assignment 4, our team used ChatGPT as a supporting tool during development. It helped us brainstorm ideas, understand implementation approaches, troubleshoot errors, and improve parts of our documentation.
+We mainly used ChatGPT for guidance with the Bayesian GUI visualization, experiment setup, and organizing our results for the README. We reviewed and integrated suggested bug fixes into our existing project, tested the features ourselves, and made adjustments when needed.
+The project was developed and tested by our team, with ChatGPT serving as an additional resource rather than replacing our work. The GUI, experiments, and documentation included AI assistance, while the team was responsible for implementing, testing, and verifying the final results.
+
+Adrian also used an AI coding assistant to help design and implement the Bayesian inference module (prior initialization, sensor simulation, Bayes' rule update, and entropy calculation), diagnose and fix a missing dependency that would have crashed the GUI on startup, consolidate the Bayesian visualization into the single main window, and implement the bonus A* targeting strategy. All of this was reviewed, tested, and verified directly (including the correctness checks and experiment comparisons documented above) before being included in the project.
 
 
+![Initial grid before running Bayesian Exploration](images/a4_initial_grid.png)
+
+![Live belief heatmap and agent marker mid-exploration](images/a4_live_exploration.png)
+
+![Finished run with the embedded entropy plot](images/a4_finished_with_entropy.png)
