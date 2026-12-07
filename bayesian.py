@@ -229,14 +229,27 @@ def run_bayesian_episode(grid, start, false_positive_rate=0.10,
 
     collect_if_present(current)
 
+    n_rows, n_cols = actual_grid.shape
+
     while remaining_treasures and len(history) < max_steps:
         # First scan the highest-belief unscanned cell within sensor range.
+        # Enumerate only the handful of cells within scan_radius directly,
+        # instead of scanning every walkable cell on the grid each step --
+        # this was previously the dominant per-step cost (O(grid size) per
+        # step instead of O(scan_radius^2)).
         nearby = []
-        for position in walkable:
-            if position not in scanned:
-                distance = abs(position[0] - current[0]) + abs(position[1] - current[1])
-                if distance <= scan_radius:
-                    nearby.append((position, distance))
+        row0, col0 = current
+        for d_row in range(-scan_radius, scan_radius + 1):
+            remaining_span = scan_radius - abs(d_row)
+            for d_col in range(-remaining_span, remaining_span + 1):
+                position = (row0 + d_row, col0 + d_col)
+                if not (0 <= position[0] < n_rows and 0 <= position[1] < n_cols):
+                    continue
+                if actual_grid[position] == STATIC_WALL:
+                    continue
+                if position in scanned:
+                    continue
+                nearby.append((position, abs(d_row) + abs(d_col)))
 
         if nearby:
             nearby.sort(key=lambda item: (-belief[item[0]], item[1], item[0]))
