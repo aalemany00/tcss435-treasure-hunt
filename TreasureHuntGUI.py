@@ -315,10 +315,14 @@ class TreasureHuntGUI:
         self.game_state = None
         self.game_trail = set()
         self.bayesian_mode_active = False
-        self.clear_entropy_panel()
 
-        # Adjust cell size for the newly selected grid
+        # Adjust cell size for the newly selected grid BEFORE resizing the
+        # window -- resizing first would use the stale cell size from the
+        # previous grid, leaving the window sized for the old grid and
+        # letting markers near the edge of a larger new grid render outside
+        # the visible window.
         self.update_cell_size()
+        self.clear_entropy_panel()
 
         self.stats_label.config(text="Select an algorithm to begin.")
         self.draw_grid()
