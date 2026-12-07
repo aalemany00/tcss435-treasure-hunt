@@ -11,7 +11,7 @@ def manhattan_distance(pos, goal):
     """|dx| + |dy| -- admissible for 4-directional movement with unit step cost."""
     row, col = pos
     goal_row, goal_col = goal
-    return abs(row - goal_row) + abs(col - goal_col)
+    return abs(row - goal_row) + abs(col - goal_col)  # sum of the row gap and column gap, ignoring walls
 
 
 def euclidean_distance(pos, goal):
@@ -22,7 +22,7 @@ def euclidean_distance(pos, goal):
     """
     row, col = pos
     goal_row, goal_col = goal
-    return ((row - goal_row) ** 2 + (col - goal_col) ** 2) ** 0.5
+    return ((row - goal_row) ** 2 + (col - goal_col) ** 2) ** 0.5  # straight-line (Pythagorean) distance
 
 
 def closest_treasure(pos, treasures, heuristic=manhattan_distance):

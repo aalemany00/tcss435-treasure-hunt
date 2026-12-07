@@ -11,17 +11,19 @@ than list comprehensions, to make the steps easier to follow.
 import random
 import numpy as np
 
+# Cell type codes used throughout the project (GUI rendering, search
+# movement cost, Bayesian ground-truth lookups, etc. all share this encoding).
 EMPTY, START, STATIC_WALL, TREASURE, TRAP = 0, 1, 2, 3, 4
 
 
 class MyGridModel:
     def __init__(self, n=15):
         self.size = n
-        self.start = None
-        self.treasure_position = None
-        self.trap_position = None
+        self.start = None               # Agent A's fixed starting cell, set by generate_grid()/set_custom_grid()
+        self.treasure_position = None   # kept for backward compatibility with code expecting a single treasure
+        self.trap_position = None       # kept for backward compatibility with code expecting a single trap
         self.wall_positions = set()
-        self.grid = np.zeros((n, n), dtype=int)
+        self.grid = np.zeros((n, n), dtype=int)  # the actual n x n grid of cell-type codes
         self.generate_grid()
 
     def generate_grid(self):
@@ -64,6 +66,8 @@ class MyGridModel:
             treasure_count = random.randint(2, min(3, n - 2))
             trap_count = 2
 
+        # Scale wall density with grid area (not just side length), so
+        # larger grids get proportionally more walls, not just a fixed count.
         wall_count = max(n // 2, int(n * n * 0.08))
 
         if treasure_count > len(available):
@@ -107,6 +111,8 @@ class MyGridModel:
             self.grid[position] = STATIC_WALL
             self.wall_positions.add(position)
 
+    # --- Simple cell-type queries, used by the search/GUI/bayesian modules
+    # instead of comparing against the raw integer codes directly. ---
     def is_static_wall(self, x, y):
         return self.grid[x, y] == STATIC_WALL
 
@@ -123,6 +129,9 @@ class MyGridModel:
         return int(self.grid[x, y])
 
     def grid_copy(self):
+        """A defensive copy of the grid array, so a caller (e.g. an
+        adversarial GameState or a Bayesian episode) can't accidentally
+        mutate the model's own grid."""
         return self.grid.copy()
 
     def set_custom_grid(self, size, start, treasures, traps, walls):

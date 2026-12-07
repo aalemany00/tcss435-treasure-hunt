@@ -19,10 +19,10 @@ The default medium-noise setting is FPR=0.10 and FNR=0.20.
     uncertainty = entropy(belief)
 """
 
-import time
-import numpy as np
-from TreasureGridModel import STATIC_WALL, TREASURE, TRAP
-from search import bfs, a_star
+import time                                            # used to time the pure algorithm (no GUI/animation) for the "runtime" metric
+import numpy as np                                      # belief is stored as a NumPy array so we can vectorize masking/argmax/entropy
+from TreasureGridModel import STATIC_WALL, TREASURE, TRAP  # shared cell-type constants so this module reads the same grid encoding as the rest of the project
+from search import bfs, a_star                          # reuse the existing wall-aware search functions instead of re-implementing pathfinding
 
 
 def initialize_belief(grid, prior_treasure_count=3):
@@ -33,11 +33,17 @@ def initialize_belief(grid, prior_treasure_count=3):
     reasonable default). Wall cells are fixed at 0 and never updated, since a
     treasure can't be placed on a wall.
     """
+    # Every cell that isn't a static wall could legally hold a treasure.
     walkable_mask = grid != STATIC_WALL
     walkable_count = int(np.count_nonzero(walkable_mask))
+
+    # Spread the expected treasure count evenly across all walkable cells.
+    # E.g. 3 treasures over ~390 walkable cells on a 20x20 grid -> ~0.0077 each.
     uniform_prior = prior_treasure_count / walkable_count if walkable_count else 0.0
 
+    # Start every cell (including walls, temporarily) at the uniform prior...
     belief = np.full(grid.shape, uniform_prior, dtype=float)
+    # ...then force every wall cell to exactly 0, since a treasure can never be there.
     belief[~walkable_mask] = 0.0
     return belief
 
@@ -48,11 +54,17 @@ def simulate_observation(actual_grid, cell, false_positive_rate, false_negative_
     truth). Returns True ("sensor says treasure present") or False.
     """
     row, col = cell
+    # Look at the REAL grid (ground truth), not the belief, to decide what
+    # the sensor "should" see before applying noise.
     actual_has_treasure = actual_grid[row, col] == TREASURE
 
     if actual_has_treasure:
+        # The treasure IS there: sensor correctly says "yes" unless a false
+        # negative occurs (probability false_negative_rate).
         return rng.random() >= false_negative_rate  # true positive, unless a false negative occurs
     else:
+        # The treasure is NOT there: sensor correctly says "no" unless a
+        # false positive occurs (probability false_positive_rate).
         return rng.random() < false_positive_rate  # true negative, unless a false positive occurs
 
 
@@ -71,19 +83,27 @@ def update_belief(belief, cell, observation, false_positive_rate, false_negative
     over time are handled.
     """
     row, col = cell
-    prior = belief[row, col]
+    prior = belief[row, col]  # P(treasure) before this observation
 
     if observation:
+        # Sensor said "yes, treasure here" -- pick the likelihoods for a
+        # positive reading under each hypothesis.
         likelihood_treasure = 1.0 - false_negative_rate  # P(sensor says yes | treasure)
         likelihood_no_treasure = false_positive_rate  # P(sensor says yes | no treasure)
     else:
+        # Sensor said "no treasure here" -- the complementary likelihoods.
         likelihood_treasure = false_negative_rate  # P(sensor says no | treasure)
         likelihood_no_treasure = 1.0 - false_positive_rate  # P(sensor says no | no treasure)
 
+    # Bayes' rule numerator: P(obs | treasure) * P(treasure).
     numerator = likelihood_treasure * prior
+    # Full denominator P(obs): numerator plus the "no treasure" branch's
+    # contribution, which normalizes the result into a valid probability.
     denominator = numerator + likelihood_no_treasure * (1 - prior)
 
-    new_belief = belief.copy()
+    new_belief = belief.copy()  # never mutate the caller's array in place
+    # Guard against a zero denominator (can only happen with prior exactly
+    # 0 or 1, i.e. already-certain cells) by just keeping the prior unchanged.
     new_belief[row, col] = numerator / denominator if denominator > 0 else prior
     return new_belief
 
@@ -94,16 +114,20 @@ def get_top_k_cells(belief, k=1, grid=None):
     If `grid` is given, wall cells are excluded (they should already be 0,
     but this guards against a belief array built without that applied).
     """
-    mask = np.ones(belief.shape, dtype=bool)
+    mask = np.ones(belief.shape, dtype=bool)  # default: every cell is eligible
     if grid is not None:
-        mask = grid != STATIC_WALL
+        mask = grid != STATIC_WALL  # exclude walls explicitly if we know the grid
 
+    # Wherever mask is False (a wall), substitute -inf so it can never be
+    # picked as a "highest belief" cell, without actually changing `belief`.
     masked_belief = np.where(mask, belief, -np.inf)
     if k == 1:
         # argmax is O(n) vs argsort's O(n log n); this is called once per
         # scan in the hot exploration loop, so the difference matters.
         index = int(np.argmax(masked_belief))
         return [tuple(int(i) for i in np.unravel_index(index, belief.shape))]
+    # General case (k > 1): sort every cell descending by belief and take
+    # the first k. Only used outside the hot loop, so the extra cost is fine.
     flat_indices = np.argsort(masked_belief.ravel())[::-1][:k]
     return [tuple(int(i) for i in np.unravel_index(index, belief.shape)) for index in flat_indices]
 
@@ -116,9 +140,16 @@ def entropy(belief):
     (closer to certainty) -- this is the "belief convergence" metric the
     assignment asks for.
     """
+    # Only cells with a "real" probability strictly between 0 and 1
+    # contribute entropy; a cell at exactly 0 or 1 is already certain and
+    # would make log2(0) blow up, so those are excluded instead of handled
+    # with a special case.
     probabilities = belief[(belief > 0) & (belief < 1)]
     if probabilities.size == 0:
         return 0.0
+    # Standard binary entropy formula -p*log2(p) - (1-p)*log2(1-p), applied
+    # to every surviving cell at once (vectorized), then summed into one
+    # overall uncertainty number for the whole grid.
     per_cell_entropy = -(probabilities * np.log2(probabilities) +
                           (1 - probabilities) * np.log2(1 - probabilities))
     return float(np.sum(per_cell_entropy))
@@ -145,6 +176,9 @@ def choose_target_with_astar(grid, current, belief, scanned, walkable, candidate
     `path` is the already-computed A* path to `target` (or (None, None) if
     no unscanned cell has any belief or is reachable).
     """
+    # Don't run A* against every unscanned cell on the grid (expensive) --
+    # only consider the `candidate_pool` cells that look most promising by
+    # raw belief first, then spend real pathfinding effort on just those.
     unscanned_by_belief = sorted(
         (position for position in walkable if position not in scanned),
         key=lambda position: belief[position],
@@ -152,14 +186,16 @@ def choose_target_with_astar(grid, current, belief, scanned, walkable, candidate
     )[:candidate_pool]
 
     if not unscanned_by_belief:
-        return None, None
+        return None, None  # nothing left to scan at all
 
     best_target, best_path, best_utility = None, None, -1.0
     for position in unscanned_by_belief:
+        # Real wall-aware shortest path and its true length, instead of
+        # Manhattan distance which ignores walls entirely.
         path, _, _ = a_star(grid, current, position)
         if not path:
-            continue
-        path_cost = len(path) - 1
+            continue  # unreachable from here (e.g. sealed off by walls)
+        path_cost = len(path) - 1  # number of moves, not number of cells
         utility = belief[position] / (1.0 + path_cost)
         if utility > best_utility:
             best_target, best_path, best_utility = position, path, utility
@@ -186,23 +222,32 @@ def run_bayesian_episode(grid, start, false_positive_rate=0.10,
     Returns (history, metrics, final_belief). Each history item is a dict
     describing one scan or movement, suitable for GUI animation.
     """
+    # --- Validate inputs up front, before doing any real work. ---
     if target_strategy not in ("manhattan", "astar"):
         raise ValueError("target_strategy must be 'manhattan' or 'astar'.")
     validate_sensor_rates(false_positive_rate, false_negative_rate)
     if scan_radius < 0:
         raise ValueError("Scan radius cannot be negative.")
 
+    # `seed` makes a run fully reproducible: the same seed always produces
+    # the same sequence of simulated sensor readings.
     rng = np.random.default_rng(seed)
-    actual_grid = np.array(grid, copy=True)
+    actual_grid = np.array(grid, copy=True)  # the ground-truth grid (never shown directly to the agent, only sampled via simulate_observation)
     belief = initialize_belief(actual_grid)
-    initial_entropy = entropy(belief)
+    initial_entropy = entropy(belief)  # recorded once, before any scanning, for the "belief convergence" metric
+
+    # Find every real treasure cell up front, so we know when the episode
+    # is actually "done" (all of them collected).
     original_treasures = set()
     for row in range(actual_grid.shape[0]):
         for col in range(actual_grid.shape[1]):
             if actual_grid[row, col] == TREASURE:
                 original_treasures.add((row, col))
 
-    remaining_treasures = set(original_treasures)
+    remaining_treasures = set(original_treasures)  # shrinks as treasures get collected
+
+    # Every cell that's not a wall -- used both for scanning candidates and
+    # for fallback-targeting candidates.
     walkable = []
     for row in range(actual_grid.shape[0]):
         for col in range(actual_grid.shape[1]):
@@ -210,13 +255,13 @@ def run_bayesian_episode(grid, start, false_positive_rate=0.10,
                 walkable.append((row, col))
 
     current = tuple(start)
-    scanned = set()
-    history = []
+    scanned = set()       # cells the sensor has already scanned (never rescanned)
+    history = []           # every scan/move/collect event, in order, for the GUI to replay
     scans = 0
     moves = 0
     traps_triggered = 0
-    started = time.perf_counter()
-    max_steps = actual_grid.shape[0] * actual_grid.shape[1] * 4
+    started = time.perf_counter()  # start the algorithm-only timer (stops right before building `metrics`)
+    max_steps = actual_grid.shape[0] * actual_grid.shape[1] * 4  # hard safety cap so a pathological grid can't loop forever
 
     # Cache for the Manhattan-strategy fallback path: a sub-path of a
     # shortest path is itself a shortest path, so if the chosen target
@@ -226,9 +271,12 @@ def run_bayesian_episode(grid, start, false_positive_rate=0.10,
     cached_fallback_target = None
     cached_fallback_path = None
 
-    scans_to_first_treasure = None
+    scans_to_first_treasure = None  # optional demo metric: how many scans happened before the first treasure was found
 
     def collect_if_present(position):
+        """If `position` holds an uncollected treasure, collect it: remove
+        it from `remaining_treasures`, zero its belief (it can't be found
+        again), and log a "collect" history event."""
         nonlocal scans_to_first_treasure
         if position in remaining_treasures:
             remaining_treasures.remove(position)
@@ -240,10 +288,12 @@ def run_bayesian_episode(grid, start, false_positive_rate=0.10,
                 "remaining": len(remaining_treasures)
             })
 
-    collect_if_present(current)
+    collect_if_present(current)  # handle the (rare) case where the start cell is itself a treasure
 
     n_rows, n_cols = actual_grid.shape
 
+    # --- Main exploration loop: alternate between scanning and moving
+    # until every treasure is found or the step cap is hit. ---
     while remaining_treasures and len(history) < max_steps:
         # First scan the highest-belief unscanned cell within sensor range.
         # Enumerate only the handful of cells within scan_radius directly,
@@ -253,18 +303,23 @@ def run_bayesian_episode(grid, start, false_positive_rate=0.10,
         nearby = []
         row0, col0 = current
         for d_row in range(-scan_radius, scan_radius + 1):
+            # For a fixed row offset, the column offset range shrinks so the
+            # combined |d_row| + |d_col| never exceeds scan_radius (a
+            # diamond/"Manhattan circle" shape, not a square).
             remaining_span = scan_radius - abs(d_row)
             for d_col in range(-remaining_span, remaining_span + 1):
                 position = (row0 + d_row, col0 + d_col)
                 if not (0 <= position[0] < n_rows and 0 <= position[1] < n_cols):
-                    continue
+                    continue  # off the edge of the grid
                 if actual_grid[position] == STATIC_WALL:
-                    continue
+                    continue  # can't scan/stand on a wall
                 if position in scanned:
-                    continue
+                    continue  # never rescan a cell
                 nearby.append((position, abs(d_row) + abs(d_col)))
 
         if nearby:
+            # Prefer the highest-belief nearby cell; break ties by distance
+            # (closer first), then by position for a fully deterministic order.
             nearby.sort(key=lambda item: (-belief[item[0]], item[1], item[0]))
             scan_cell = nearby[0][0]
             observation = simulate_observation(
@@ -277,6 +332,8 @@ def run_bayesian_episode(grid, start, false_positive_rate=0.10,
             )
             scanned.add(scan_cell)
             scans += 1
+            # Optional demo metric: record which cell currently has the
+            # single highest belief, right after this scan's update.
             top_cell = get_top_k_cells(belief, 1, grid=actual_grid)[0]
             history.append({
                 "type": "scan", "position": scan_cell,
@@ -288,6 +345,8 @@ def run_bayesian_episode(grid, start, false_positive_rate=0.10,
             })
 
             if observation and scan_cell != current:
+                # Positive reading: walk straight there via the shortest
+                # wall-aware path, collecting anything found along the way.
                 path, _, _ = bfs(actual_grid, current, scan_cell)
                 if path and len(path) > 1:
                     for next_position in path[1:]:
@@ -300,16 +359,19 @@ def run_bayesian_episode(grid, start, false_positive_rate=0.10,
                             "moves": moves
                         })
                         collect_if_present(current)
+                        # If we already picked up a treasure that happened
+                        # to be on this path, stop early -- no need to keep
+                        # walking all the way to the originally scanned cell.
                         if current in original_treasures and current not in remaining_treasures:
                             break
-            continue
+            continue  # back to the top of the loop: scan again before considering a long-distance move
 
         # No unscanned cell is close enough. Pick the next destination using
         # the selected targeting strategy.
         if target_strategy == "astar":
             target, path = choose_target_with_astar(actual_grid, current, belief, scanned, walkable)
             if target is None:
-                break
+                break  # nothing left reachable to explore
         else:
             # Default: rank by belief / (1 + Manhattan distance), a cheap
             # expected-utility cost that ignores walls. Single pass instead
@@ -334,8 +396,12 @@ def run_bayesian_episode(grid, start, false_positive_rate=0.10,
                     target = position
 
             if not any_candidate:
-                break
+                break  # every walkable cell has already been scanned
 
+            # Reuse the cached path if we're still heading to the same
+            # target as last step and we're actually at the position the
+            # cache expects (otherwise something else moved us, e.g. a scan
+            # branch) -- see the comment above cached_fallback_target.
             if (target == cached_fallback_target and cached_fallback_path
                     and cached_fallback_path[0] == current):
                 path = cached_fallback_path
@@ -343,12 +409,19 @@ def run_bayesian_episode(grid, start, false_positive_rate=0.10,
                 path, _, _ = bfs(actual_grid, current, target)
 
         if not path or len(path) < 2:
+            # Target picked but genuinely unreachable (or we're already
+            # standing on it with nowhere to step) -- mark it "scanned" so
+            # it's never chosen again, and try a different target next time.
             scanned.add(target)
             cached_fallback_target = None
             cached_fallback_path = None
             continue
 
         if target_strategy != "astar":
+            # Remember this target and the rest of its path for next
+            # iteration's cache check (A* doesn't use this cache -- see
+            # choose_target_with_astar, which re-evaluates candidates fresh
+            # each call).
             cached_fallback_target = target
             cached_fallback_path = path[1:]
 
@@ -360,7 +433,8 @@ def run_bayesian_episode(grid, start, false_positive_rate=0.10,
         history.append({"type": "move", "position": current, "moves": moves})
         collect_if_present(current)
 
-    runtime = time.perf_counter() - started
+    # --- Episode finished (or hit the step cap): compute final metrics. ---
+    runtime = time.perf_counter() - started  # pure algorithm time; nothing GUI-related ever runs between `started` and here
     treasures_found = len(original_treasures) - len(remaining_treasures)
     localization_accuracy = (
         treasures_found / len(original_treasures) if original_treasures else 1.0
@@ -380,15 +454,15 @@ def run_bayesian_episode(grid, start, false_positive_rate=0.10,
         "traps_triggered": traps_triggered,
         "runtime": runtime,
         "initial_entropy": initial_entropy,
-        "entropy": entropy(belief),
+        "entropy": entropy(belief),  # final entropy, after the last update
         "entropy_history": [
             item["entropy"] for item in history if item["type"] == "scan"
-        ],
+        ],  # one entropy value per scan, for plotting "entropy over time"
         "highest_belief_cell_per_scan": [
             (item["highest_belief_cell"], item["highest_belief_value"])
             for item in history if item["type"] == "scan"
-        ],
-        "scans_to_first_treasure": scans_to_first_treasure,
+        ],  # optional demo metric
+        "scans_to_first_treasure": scans_to_first_treasure,  # optional demo metric
         "cumulative_score": cumulative_score,
         "found_all": len(remaining_treasures) == 0,
         "false_positive_rate": false_positive_rate,
@@ -406,6 +480,8 @@ def run_bayesian_experiments(grid_configs, start=(0, 0), noise_levels=None):
     for the assignment's three-configuration requirement.
     """
     if noise_levels is None:
+        # Default to the assignment's three example noise levels if the
+        # caller doesn't supply their own.
         noise_levels = {
             "Low": (0.05, 0.10),
             "Medium": (0.10, 0.20),

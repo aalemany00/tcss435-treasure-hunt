@@ -1,9 +1,23 @@
+"""
+TreasureHuntGUI.py -- the Tkinter front end for the whole Treasure Hunt
+project (Assignments 1-4). One grid canvas and one set of controls drives
+every algorithm the project implements:
+  - Uninformed search (BFS, DFS, UCS) and informed search (Greedy, A*) --
+    animates a single agent finding a path to the nearest treasure.
+  - Adversarial search (Minimax, Alpha-Beta) -- animates a two-agent AI vs.
+    AI game, computed on a background thread so the GUI stays responsive.
+  - Bayesian Exploration -- animates a single agent using noisy sensor scans
+    and Bayesian belief updates to locate hidden treasures; the belief
+    heatmap is drawn on the same grid canvas used by every other algorithm,
+    and the entropy-over-time plot is embedded beside it (see the Bayesian
+    Exploration section below for details).
+"""
 import tkinter as tk
-import threading
-import queue
+import threading   # runs the adversarial Minimax/Alpha-Beta search off the main thread so Tk's event loop keeps responding
+import queue       # hands the finished game result back to the main thread safely
 import random
-from matplotlib.figure import Figure
-from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+from matplotlib.figure import Figure                      # used only to build the embedded entropy plot (not shown as its own window)
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg  # embeds a matplotlib figure inside a Tk frame
 
 from tkinter import messagebox
 from pathlib import Path
@@ -42,24 +56,24 @@ class TreasureHuntGUI:
         )
         self.menu_button.pack(side=tk.LEFT)
 
-        self.settings_window = None
+        self.settings_window = None  # tracks the Custom Grid Setup popup, if open, so we don't ever open a second one
 
-        self.model = MyGridModel(20)
-        self.start = self.model.start
-        self.agent_b_start = self._find_default_agent_b_start(self.start)
-        self.path = None
-        self.visited_cells = []
-        self.animation_delay_ms = 10
-        self.animation_steps_per_tick = 5
+        self.model = MyGridModel(20)  # the grid data model: layout, treasures, traps, walls (Assignment 4 defaults to 20x20)
+        self.start = self.model.start  # Agent A's starting cell
+        self.agent_b_start = self._find_default_agent_b_start(self.start)  # Agent B's starting cell, for the two-agent adversarial game
+        self.path = None          # the most recently found single-agent path (BFS/DFS/UCS/Greedy/A*), drawn as a yellow trail
+        self.visited_cells = []   # every cell a single-agent search has expanded so far, for the animation
+        self.animation_delay_ms = 10       # ms between animation ticks for BFS/DFS/UCS/Greedy/A*
+        self.animation_steps_per_tick = 5  # how many generator steps to advance per tick, so the animation isn't painfully slow cell-by-cell
         # Noticeably slower/smaller-batched than the other algorithms so the
         # belief heatmap is actually watchable live during a demo, instead
         # of either taking 30-60s one-event-at-a-time or flashing by in ~1s.
         self.bayesian_animation_delay_ms = 80
         self.bayesian_animation_steps_per_tick = 2
-        self._search_generator = None
+        self._search_generator = None  # the active BFS/DFS/UCS/Greedy/A* step generator, advanced by the animation loop
 
-        self.game_state = None
-        self.game_trail = set()
+        self.game_state = None   # the active adversarial (Minimax/Alpha-Beta) GameState, or None when no adversarial game is running
+        self.game_trail = set()  # every cell either adversarial agent has visited, drawn in yellow
         # Bayesian animation state -- all rendered in the main window (the
         # grid canvas doubles as the belief heatmap, and the entropy plot is
         # embedded in entropy_frame) instead of opening separate pop-up windows.
@@ -80,6 +94,8 @@ class TreasureHuntGUI:
 
         self.button_frame = tk.Frame(self.root)
 
+        # Sensor noise presets for Bayesian Exploration: (false_positive_rate,
+        # false_negative_rate) per level, matching the assignment's examples.
         self.noise_options = {
             "Low": (0.05, 0.05),
             "Medium": (0.10, 0.20),
@@ -88,6 +104,8 @@ class TreasureHuntGUI:
 
         self.noise_var = tk.StringVar(value="Medium")
 
+        # The dropdown's full list of selectable algorithms -- dispatch() in
+        # run_selected_algorithm() maps each of these to its own run_* method.
         self.algorithm_options = [
             "BFS", "DFS", "UCS", "Greedy",
             "A* (Manhattan)", "A* (Euclidean)",
@@ -221,10 +239,14 @@ class TreasureHuntGUI:
         self.root.geometry(f"{width}x{height}")
 
     def update_cell_size(self):
+        """Recompute cell_size (pixels per grid cell) so the grid fits
+        comfortably on screen regardless of grid size, then resize the
+        canvas and the agent image to match. Must be called whenever
+        model.size changes (e.g. after applying a custom grid)."""
         max_width = min(900, self.root.winfo_screenwidth() - 100)
-        max_height = min(650, self.root.winfo_screenheight() - 300)
+        max_height = min(650, self.root.winfo_screenheight() - 300)  # leaves room below the grid for controls/stats
         size = max(1, self.model.size)
-        self.cell_size = max(4, min(max_width // size, max_height // size))
+        self.cell_size = max(4, min(max_width // size, max_height // size))  # never smaller than 4px, even on a huge grid
 
         image = self.agent_original_image.resize(
             (self.cell_size, self.cell_size),
@@ -239,6 +261,8 @@ class TreasureHuntGUI:
             )
 
     def open_settings_menu(self):
+        """Open the Custom Grid Setup popup (the ☰ menu button), pre-filled
+        with the current grid's size/positions so they're easy to tweak."""
         # If the settings window is already open, just bring it to front
         # instead of creating a second one
         if self.settings_window is not None and self.settings_window.winfo_exists():
@@ -279,6 +303,8 @@ class TreasureHuntGUI:
         self.apply_button.grid(row=6, column=0, columnspan=2, pady=(5, 10))
 
     def _parse_coord(self, text, label):
+        """Parse a single "row,col" string into an (int, int) tuple, with a
+        clear error message naming which field failed if it's malformed."""
         try:
             row_str, col_str = text.split(",")
             return (int(row_str.strip()), int(col_str.strip()))
@@ -286,12 +312,17 @@ class TreasureHuntGUI:
             raise ValueError(f"{label} must look like 'row,col', got: {text!r}")
 
     def _parse_coord_list(self, text, label):
+        """Parse a "row,col; row,col; ..." string into a list of (int, int)
+        tuples. An empty/blank string means an empty list (e.g. no traps)."""
         text = text.strip()
         if not text:
             return []
         return [self._parse_coord(part, label) for part in text.split(";") if part.strip()]
 
     def apply_custom_grid(self):
+        """Read every Custom Grid Setup field, validate it, and rebuild the
+        grid model from it -- this is what lets the demo scenarios use
+        exact exam-specified coordinates instead of a random layout."""
         try:
             size = int(self.size_entry.get().strip())
             if size < 8:
@@ -454,6 +485,9 @@ class TreasureHuntGUI:
             self.canvas.create_oval(x1+3, y1+3, x2-3, y2-3, fill="red", outline="black")
 
     def _set_controls_state(self, state):
+        """Enable/disable every control widget together, e.g. tk.DISABLED
+        while an animation is running so the user can't start a second one,
+        then tk.NORMAL again once it finishes."""
         self.algorithm_menu.config(state=state)
         self.run_button.config(state=state)
         self.depth_entry.config(state=state)
@@ -468,8 +502,12 @@ class TreasureHuntGUI:
         if hasattr(self, "targeting_menu"): self.targeting_menu.config(state=state)
 
     def run_selected_algorithm(self):
+        """Called by the Run button: looks up which algorithm is selected in
+        the dropdown and calls its corresponding run_* method."""
         choice = self.algorithm_var.get()
         if choice != "Bayesian Exploration":
+            # Leaving Bayesian mode: drop the belief heatmap tinting and the
+            # embedded entropy plot so the next algorithm's visuals are clean.
             self.bayesian_mode_active = False
             self.clear_entropy_panel()
         dispatch = {
@@ -486,6 +524,11 @@ class TreasureHuntGUI:
         dispatch[choice]()
 
     def run_search(self, algorithm_steps, algorithm_name):
+        """Drives BFS/DFS/UCS. `algorithm_steps` is one of the *_steps
+        generator functions from search.py; _animate_search_step() pulls
+        from it a few cells at a time until it's exhausted. (Greedy and A*
+        below follow this exact same run/animate/finish pattern, just with
+        their own heuristic bookkeeping added.)"""
         goal = self._get_treasure_positions()
 
         # Reset any previous search's visuals
@@ -501,6 +544,10 @@ class TreasureHuntGUI:
         self._animate_search_step(algorithm_name)
 
     def _animate_search_step(self, algorithm_name):
+        """One animation tick: pull animation_steps_per_tick cells from the
+        search generator, record each as visited, then redraw. When the
+        generator is exhausted (StopIteration), its return value carries the
+        final (path, nodes_expanded, runtime) tuple."""
         finished_result = None
 
         for _ in range(self.animation_steps_per_tick):
@@ -520,12 +567,15 @@ class TreasureHuntGUI:
             self._finish_search(algorithm_name, path, nodes_expanded, runtime)
             return
 
+        # Not done yet -- schedule the next tick.
         self.root.after(
             self.animation_delay_ms,
             lambda: self._animate_search_step(algorithm_name)
         )
 
     def _finish_search(self, algorithm_name, path, nodes_expanded, runtime):
+        """Called once the search generator is exhausted: draw the final
+        path and report its stats."""
         # Store the path so the GUI can highlight it
         self.path = path
         self.draw_grid()
@@ -555,22 +605,26 @@ class TreasureHuntGUI:
         self._set_controls_state(tk.NORMAL)
 
     def _get_treasure_positions(self):
-        # Supports both today's single-treasure model and an updated
-        # multi-treasure model (treasure_positions list), once the grid
-        # setup gets updated for 2-3 treasures.
+        """All treasure cells as a list of (row, col) tuples. Supports both
+        today's single-treasure model and an updated multi-treasure model
+        (treasure_positions list), once the grid setup gets updated for
+        2-3 treasures."""
         if hasattr(self.model, "treasure_positions") and self.model.treasure_positions:
             return list(self.model.treasure_positions)
         return [self.model.treasure_position]
 
     def _format_coord(self, coord):
+        """(row, col) tuple -> "row,col" string, for the Custom Grid Setup entry fields."""
         return f"{coord[0]},{coord[1]}"
 
     def _format_coord_list(self, coords):
+        """List of (row, col) tuples -> "row,col; row,col; ..." string."""
         return "; ".join(self._format_coord(c) for c in coords)
 
     def _get_trap_positions(self):
-        # Supports both today's single-trap model and a model updated to
-        # track multiple traps (trap_positions list).
+        """All trap cells as a list of (row, col) tuples. Supports both
+        today's single-trap model and a model updated to track multiple
+        traps (trap_positions list)."""
         if hasattr(self.model, "trap_positions") and self.model.trap_positions:
             return list(self.model.trap_positions)
         if self.model.trap_position is not None:
@@ -739,6 +793,8 @@ class TreasureHuntGUI:
         if depth >= 7 and not messagebox.askyesno("High Search Depth",
             "Depth 7 or 8 may take substantial time despite optimizations. Continue?"):
             return
+        # Set up the starting two-agent game state and show it immediately,
+        # before the (potentially slow, for high depths) search even starts.
         self.game_state = GameState.new_game(self.model.grid, self._get_treasure_positions(),
             self._get_trap_positions(), agent_a_pos=self.start, agent_b_pos=self.agent_b_start)
         self.game_trail = {self.game_state.agent_a_pos, self.game_state.agent_b_pos}
@@ -750,6 +806,14 @@ class TreasureHuntGUI:
         evaluation_name = self.evaluation_var.get()
         evaluation_function = self.evaluation_options[evaluation_name]
         self._game_evaluation_name = evaluation_name
+
+        # play_game() computes the ENTIRE game (every Minimax/Alpha-Beta
+        # search call for every turn) up front -- at higher depths this can
+        # take real time, so it runs on a background thread instead of
+        # blocking Tk's event loop. The thread only ever puts its result on
+        # this queue; it never touches any Tk widget directly (Tkinter is
+        # not thread-safe), so all GUI updates happen back on the main
+        # thread via _poll_adversarial_worker().
         self._worker_queue = queue.Queue()
         def worker():
             try:
@@ -766,17 +830,21 @@ class TreasureHuntGUI:
         try:
             status, payload = self._worker_queue.get_nowait()
         except queue.Empty:
+            # Not ready yet -- check again shortly instead of blocking.
             self.root.after(100, self._poll_adversarial_worker)
             return
         if status == "error":
             messagebox.showerror("Search Error", str(payload))
             self._set_controls_state(tk.NORMAL)
             return
+        # The whole game's move-by-move history is ready; animate it turn by
+        # turn (the search itself already finished on the worker thread).
         self._game_history, self._game_summary = payload
         self._game_step_index = 0
         self._animate_game_step()
 
     def _animate_game_step(self):
+        """Replay one pre-computed turn of the adversarial game per tick."""
         if self._game_step_index >= len(self._game_history):
             self._finish_adversarial_game()
             return
@@ -789,6 +857,7 @@ class TreasureHuntGUI:
         self.root.after(max(60, self.animation_delay_ms * 4), self._animate_game_step)
 
     def _finish_adversarial_game(self):
+        """Report the final Minimax/Alpha-Beta game outcome and stats."""
         summary = self._game_summary
         prune_line = (f"Prune events: {summary['prunes']}  Observed pruning ratio: {summary['pruning_ratio']:.2%}\n"
                       if self._game_algorithm_name == "Alpha-Beta" else "")

@@ -113,19 +113,19 @@ def bfs(grid, start, goal):
     goals = _as_goal_set(goal)
 
     if _start_is_valid(grid, start):
-        frontier = deque([start])
+        frontier = deque([start])  # FIFO: popleft() always takes the oldest-discovered node first
         parent = {start: None} # doubles as the visited set
 
         while frontier:
             current = frontier.popleft()
             nodes_expanded += 1
 
-            if current in goals:
+            if current in goals:  # reached any one of the (possibly several) treasures
                 path = reconstruct_path(parent, current)
                 break
 
             for neighbor in get_neighbors(grid, current):
-                if neighbor not in parent:
+                if neighbor not in parent:  # not yet discovered
                     parent[neighbor] = current
                     frontier.append(neighbor)
 
@@ -189,11 +189,11 @@ def dfs(grid, start, goal):
     goals = _as_goal_set(goal)
 
     if _start_is_valid(grid, start):
-        frontier = [(start, None)] # (node, parent)
+        frontier = [(start, None)] # (node, parent) -- a plain list used as a LIFO stack via pop()/append()
         parent = {} # filled in when a node is expanded
 
         while frontier:
-            current, came_from = frontier.pop()
+            current, came_from = frontier.pop()  # pop() takes the LAST-added node (depth-first, not breadth-first)
             if current in parent:   # already expanded via another route
                 continue
 
@@ -264,7 +264,8 @@ def ucs(grid, start, goal):
     goals = _as_goal_set(goal)
 
     if _start_is_valid(grid, start):
-        # Priority queue stores (total_cost, position)
+        # Priority queue (min-heap via heapq) stores (total_cost, position),
+        # so heappop() always returns the cheapest-so-far frontier node.
         frontier = [(0, start)]
 
         # Keep track of the lowest cost to each position
@@ -455,8 +456,8 @@ def a_star(grid, start, goal, heuristic=manhattan_distance, heuristic_log=None):
     goals = _as_goal_set(goal)
 
     if _start_is_valid(grid, start):
-        h = min(heuristic(start, g) for g in goals)
-        frontier = [(h, 0, start)]
+        h = min(heuristic(start, g) for g in goals)  # h(n) to the nearest goal
+        frontier = [(h, 0, start)]  # ordered by f(n) = g(n) + h(n); g(n)=0 at the start
         costs = {start: 0}
         parent = {start: None}
         visited = set()
@@ -465,7 +466,7 @@ def a_star(grid, start, goal, heuristic=manhattan_distance, heuristic_log=None):
             heuristic_log[start] = h
 
         while frontier:
-            f_cost, current_cost, current = heapq.heappop(frontier)
+            f_cost, current_cost, current = heapq.heappop(frontier)  # always expands the lowest f(n) next
 
             if current in visited:
                 continue
