@@ -667,10 +667,10 @@ We compared both strategies across the same three grids and noise level used in 
 
 | Targeting | Accuracy | Avg Scans | Avg Moves | Avg Score |
 |---|---|---|---|---|
-| Manhattan (default) | 87.3% | 331.2 | 252.4 | -100.22 |
-| A* (bonus) | 85.5% | 345.3 | 221.1 | -81.62 |
+| Manhattan (default) | 87.3% | 331.2 | 252.4 | -100.21 |
+| A* (bonus) | 85.5% | 345.3 | 221.1 | -81.60 |
 
-A* targeting made noticeably fewer moves on average (221.1 vs. 252.4) and a better leaderboard score (-81.62 vs. -100.22), since it avoids wasting moves on cells that only look close under Manhattan distance but actually require a long detour around a wall. Accuracy was roughly the same between the two (within the noise of a 15-run sample), and A* costs a bit more to compute per step since it searches instead of just measuring distance.
+A* targeting made noticeably fewer moves on average (221.1 vs. 252.4) and a better leaderboard score (-81.60 vs. -100.21), since it avoids wasting moves on cells that only look close under Manhattan distance but actually require a long detour around a wall. Accuracy was roughly the same between the two (within the noise of a 15-run sample), and A* costs a bit more to compute per step since it searches instead of just measuring distance.
 
 ## Running Assignment 4
 
@@ -706,9 +706,11 @@ The table below shows the averages for each noise level across all three grids.
 
 | Noise Level | Accuracy | Avg Scans | Avg Moves | Final Entropy | Avg Score |
 |---|---|---|---|---|---|
-| Low | 98.9% | 327.0 | 151.6 | 12.24 | -46.53 |
-| Medium | 88.3% | 333.8 | 215.8 | 18.57 | -82.46 |
-| High | 82.5% | 338.0 | 256.2 | 22.13 | -210.30 |
+| Low | 98.9% | 327.0 | 151.6 | 12.24 | -46.49 |
+| Medium | 88.3% | 333.8 | 215.8 | 18.57 | -82.41 |
+| High | 82.5% | 338.0 | 256.2 | 22.13 | -210.26 |
+
+*(Accuracy, scans, moves, and entropy are unchanged from earlier runs -- we verified the decision logic is byte-identical across 20+ seeds before and after a performance pass. The tiny score shift above comes only from the runtime term, after removing a few real inefficiencies: an O(grid size) scan that ran every step instead of only checking the handful of cells actually in sensor range, an unnecessary full sort where only the single best candidate was ever used, and a full array sort for a top-1 lookup where argmax suffices.)*
 
 ## Results Discussion:
 
