@@ -51,6 +51,11 @@ class TreasureHuntGUI:
         self.visited_cells = []
         self.animation_delay_ms = 10
         self.animation_steps_per_tick = 5
+        # Noticeably slower/smaller-batched than the other algorithms so the
+        # belief heatmap is actually watchable live during a demo, instead
+        # of either taking 30-60s one-event-at-a-time or flashing by in ~1s.
+        self.bayesian_animation_delay_ms = 80
+        self.bayesian_animation_steps_per_tick = 2
         self._search_generator = None
 
         self.game_state = None
@@ -892,7 +897,7 @@ class TreasureHuntGUI:
         metrics = self.bayesian_metrics
         current_entropy = None
 
-        for _ in range(self.animation_steps_per_tick):
+        for _ in range(self.bayesian_animation_steps_per_tick):
             if self.bayesian_step_index >= len(self.bayesian_history):
                 break
 
@@ -943,7 +948,7 @@ class TreasureHuntGUI:
                 )
             )
 
-            self.root.after(self.animation_delay_ms, self.animate_bayesian_step)
+            self.root.after(self.bayesian_animation_delay_ms, self.animate_bayesian_step)
 
         else:
             # All events have been processed.
@@ -957,6 +962,11 @@ class TreasureHuntGUI:
                     f"Moves: {metrics['moves']}\n"
                     f"Accuracy: {metrics['localization_accuracy']:.2%}\n"
                     f"Final Entropy: {metrics['entropy']:.4f}\n"
+                    # Algorithm-only runtime (the search/decision loop itself,
+                    # timed inside run_bayesian_episode) -- this excludes the
+                    # GUI animation entirely, since the animation replays an
+                    # already-computed history after the algorithm returned.
+                    f"Execution Time: {metrics['runtime']:.6f} seconds\n"
                     f"Leaderboard Score: {metrics['cumulative_score']:.2f}"
                 )
             )
