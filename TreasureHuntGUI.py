@@ -801,6 +801,15 @@ class TreasureHuntGUI:
         entropy plot is embedded in entropy_frame, instead of opening any
         separate pop-up windows.
         """
+        # Clear any leftover state from a prior adversarial game or search --
+        # otherwise a stale game_state keeps drawing its own agent markers
+        # (e.g. a leftover blue Agent A circle) on top of the Bayesian
+        # belief heatmap.
+        self.game_state = None
+        self.game_trail = set()
+        self.path = None
+        self.visited_cells = []
+
         grid = self.model.grid_copy()
         self.bayesian_initial_belief = initialize_belief(grid)
 
